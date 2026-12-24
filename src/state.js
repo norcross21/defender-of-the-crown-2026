@@ -13,6 +13,11 @@ export const UNIT_COSTS = {
   tournament: 5
 };
 
+export const TOURNAMENT_PURSE = 14;
+
+// Peacetime strength of a shire's own levy (home castles are held by the lord's home army instead).
+export const baseGarrison = t => ({ soldiers: t.vassals * 2, knights: t.castle ? 2 : 0, catapults: 0 });
+
 export const SKILL_LABEL = v => v >= 9 ? 'Strong' : v >= 7 ? 'Good' : v >= 4 ? 'Average' : 'Weak';
 
 export const HERALDRY = {
@@ -20,7 +25,7 @@ export const HERALDRY = {
   1: { color: '#1f7a5c', light: '#4ec19a', border: '#f2d98c', banner: 'Emerald & Silver', motto: 'Steel Never Yields', portrait: 'hero_geoffrey.jpg', short: 'Geoffrey' },
   2: { color: '#8f5f1e', light: '#d7a147', border: '#fae5a6', banner: 'Saxon Ochre & Gold', motto: 'Hold Fast the Shire', portrait: 'hero_cedric.jpg', short: 'Cedric' },
   3: { color: '#2e6f8c', light: '#5fb4d9', border: '#f5dc99', banner: 'North Sea Teal', motto: 'Fury in the Lists', portrait: 'hero_wolfric.jpg', short: 'Wolfric' },
-  4: { color: '#28612b', light: '#55a658', border: '#e3cc7b', banner: 'Lincoln Green', motto: 'For King Richard', portrait: 'scene_sherwood.jpg', short: 'Robin' },
+  4: { color: '#28612b', light: '#55a658', border: '#e3cc7b', banner: 'Lincoln Green', motto: 'For King Richard', portrait: 'sherwood.jpg', short: 'Robin' },
   5: { color: '#9c2424', light: '#de5b5b', border: '#f4c76b', banner: 'Templar Crimson', motto: 'Iron & Blood', short: 'Bois-Guilbert' },
   6: { color: '#6b2c78', light: '#b366c4', border: '#e8c474', banner: 'Norman Violet', motto: 'By Crown and Sword', short: 'Malvoisin' },
   7: { color: '#a84819', light: '#e8824c', border: '#f3cf7a', banner: 'Torquilstone Flame', motto: 'None Shall Stand', short: 'Front-de-Boeuf' },
@@ -96,7 +101,7 @@ export function createNewGame(heroId = 0, difficulty = 1) {
   lords[6].captiveLady = CAPTIVE_LADIES[0].id;
 
   return {
-    version: 1,
+    version: 2,
     heroId,
     difficulty, // 0=Squire, 1=Knight, 2=Lord of the Realm
     year: 1149,
@@ -153,15 +158,62 @@ export function getGarrisonForTerritory(state, terrId) {
   const t = state.territories[terrId];
   if (t.owner === null) return { ...t.garrison };
   const lord = state.lords[t.owner];
-  if (t.homeCastleOf === t.owner) return { ...lord.homeArmy };
-  if (lord.campaignArmy.location === terrId && getTotalArmy(lord.campaignArmy) > 0) {
-    return { ...lord.campaignArmy };
+  const camped = lord.campaignArmy.location === terrId && getTotalArmy(lord.campaignArmy) > 0;
+  if (t.homeCastleOf === t.owner) {
+    // Troops mustered but not yet marched still stand on the castle walls.
+    return camped ? addArmies(lord.homeArmy, lord.campaignArmy) : { ...lord.homeArmy };
   }
-  return {
-    soldiers: Math.max(t.vassals * 2, t.garrison.soldiers || t.vassals * 2),
-    knights: t.castle ? 2 : 0,
-    catapults: 0
-  };
+  if (camped) return { soldiers: lord.campaignArmy.soldiers, knights: lord.campaignArmy.knights, catapults: lord.campaignArmy.catapults };
+  return { ...t.garrison };
+}
+
+export function addArmies(a, b) {
+  return { soldiers: a.soldiers + b.soldiers, knights: a.knights + b.knights, catapults: a.catapults + b.catapults };
+}
+
+const emptyArmy = location => ({ soldiers: 0, knights: 0, catapults: 0, location });
+
+// Write surviving defenders back to wherever they came from, so losses in a siege or battle stick.
+export function setGarrisonForTerritory(state, terrId, army) {
+  const t = state.territories[terrId];
+  const left = { soldiers: army.soldiers, knights: army.knights, catapults: army.catapults };
+  const lord = t.owner === null ? null : state.lords[t.owner];
+  const camped = lord && lord.campaignArmy.location === terrId && getTotalArmy(lord.campaignArmy) > 0;
+  if (lord && t.homeCastleOf === t.owner) {
+    lord.homeArmy = left;
+    if (camped) lord.campaignArmy = emptyArmy(lord.homeTerritory);
+  } else if (camped) {
+    lord.campaignArmy = { ...left, location: terrId };
+    if (getTotalArmy(left) === 0) lord.campaignArmy.location = lord.homeTerritory;
+  } else {
+    t.garrison = left;
+  }
+}
+
+// Settle a Norman invasion of one of the player's shires.
+export function resolveInvasion(state, attack, res) {
+  const terr = state.territories[attack.territoryId];
+  const atk = state.lords[attack.attackerId];
+  const p = getPlayer(state);
+  const survivors = { ...res.playerArmy };
+  state.pendingAction = null;
+  // The invaders who are still standing march home (they used to vanish, win or lose).
+  atk.homeArmy = addArmies(atk.homeArmy, res.enemyArmy);
+  if (res.won) {
+    setGarrisonForTerritory(state, terr.id, survivors);
+    return { lost: false };
+  }
+  if (terr.homeCastleOf === state.heroId) {
+    p.homeArmy = survivors;
+    p.alive = false;
+    return { lost: true };
+  }
+  // Anyone who got away, militia or campaign army, falls back to the home castle.
+  if (p.campaignArmy.location === terr.id) p.campaignArmy = emptyArmy(p.homeTerritory);
+  p.homeArmy = addArmies(p.homeArmy, survivors);
+  terr.owner = atk.id;
+  terr.garrison = baseGarrison(terr);
+  return { lost: true };
 }
 
 export function getValidConquestTargets(state) {
@@ -175,7 +227,8 @@ export function getValidConquestTargets(state) {
       for (const n of t.neighbors) valid.add(n);
     }
   }
-  valid.add(p.homeTerritory);
+  if (loc !== p.homeTerritory) valid.add(p.homeTerritory);
+  else valid.delete(p.homeTerritory);
   return [...valid];
 }
 
@@ -231,6 +284,14 @@ export function advanceMonth(state) {
     }
   }
 
+  // Shire levies slowly refill after a fight.
+  for (const t of state.territories) {
+    if (t.homeCastleOf !== null) continue;
+    const full = baseGarrison(t);
+    if (t.garrison.soldiers < full.soldiers) t.garrison.soldiers = Math.min(full.soldiers, t.garrison.soldiers + 2);
+    if (t.garrison.knights < full.knights) t.garrison.knights++;
+  }
+
   // 3. AI Lord actions (recruitment, territorial expansion, occasional skirmishes)
   let incomingAttack = null;
   let tournamentInvite = null;
@@ -278,11 +339,12 @@ export function advanceMonth(state) {
         const target = playerBorder[0];
         const raidForce = {
           soldiers: Math.max(8, Math.floor(l.homeArmy.soldiers * 0.62)),
-          knights: Math.max(1, Math.floor(l.homeArmy.knights * 0.6)),
+          knights: Math.min(l.homeArmy.knights, Math.max(1, Math.floor(l.homeArmy.knights * 0.6))),
           catapults: target.castle ? Math.min(1, l.homeArmy.catapults) : 0
         };
         l.homeArmy.soldiers -= raidForce.soldiers;
         l.homeArmy.knights -= raidForce.knights;
+        l.homeArmy.catapults -= raidForce.catapults;
         incomingAttack = { attackerId: id, territoryId: target.id, army: raidForce };
       }
     } else if (frontier.length && Math.random() < 0.22) {
@@ -308,6 +370,9 @@ export function advanceMonth(state) {
     }
   }
 
+  // Saved with the game, so reloading the page cannot dodge the fight.
+  state.pendingAction = incomingAttack ? { type: 'invasion', ...incomingAttack } : null;
+
   for (const e of events) state.chronicle.unshift(e);
   state.chronicle = state.chronicle.slice(0, 32);
   saveGame(state);
@@ -322,8 +387,21 @@ export function saveGame(state) {
 export function loadGame() {
   try {
     const raw = localStorage.getItem(SAVE_KEY);
-    return raw ? JSON.parse(raw) : null;
+    return raw ? migrateSave(JSON.parse(raw)) : null;
   } catch { return null; }
+}
+
+// Version 1 saves never recorded garrison knights (they were assumed for every castle).
+function migrateSave(state) {
+  if ((state.version || 1) < 2) {
+    for (const t of state.territories) {
+      if (t.homeCastleOf === null) {
+        t.garrison = { ...baseGarrison(t), soldiers: Math.max(t.vassals * 2, t.garrison.soldiers || 0) };
+      }
+    }
+    state.version = 2;
+  }
+  return state;
 }
 
 export function clearSave() {

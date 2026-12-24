@@ -2,6 +2,11 @@ import { AMIGA } from './data/amiga.js';
 
 // Hybrid 2026 Medieval Orchestral + 1986 Amiga Paula Web Audio Engine
 // Includes genuine decoded 1986 Amiga PCM samples (KaKlop.Data & Clang.Dat)
+// The original 1986 score, rendered from the note data on the game's own disk by tools/render_original_music.py.
+const RECORDED = {
+  intro: { hd: '/audio/intro-hd.m4a', amiga: '/audio/intro-1986.m4a' }
+};
+
 class SoundEngine {
   constructor() {
     this.ctx = null;
@@ -15,6 +20,9 @@ class SoundEngine {
     this.currentTheme = null;
     this.seqTimer = null;
     this.stepIdx = 0;
+    this.files = new Map();   // url -> promise of the file's bytes
+    this.decoded = new Map(); // url -> promise of playable audio (decoding uses the bytes up, so once only)
+    this.recording = null;
   }
 
   init() {
@@ -58,6 +66,9 @@ class SoundEngine {
     // Decode authentic 1986 Amiga 8-bit signed PCM samples (KaKlop.Data & Clang.Dat)
     this.pcm.hooves = this._decodeAmigaPcm(AMIGA.pcm.hooves, 11025);
     this.pcm.clang = this._decodeAmigaPcm(AMIGA.pcm.clang, 12500);
+
+    // Browsers stay silent until the first click, so start whatever this screen asked for before then.
+    if (this.currentTheme) this.playTheme(this.currentTheme, true);
   }
 
   _decodeAmigaPcm(b64, rate) {
@@ -85,6 +96,8 @@ class SoundEngine {
 
   toggleMix() {
     this.amigaMix = !this.amigaMix;
+    const rec = this.recording;
+    if (rec?.source) this._playRecording(this.currentTheme, (this.ctx.currentTime - rec.began) % rec.source.buffer.duration);
     return this.amigaMix;
   }
 
@@ -187,14 +200,65 @@ class SoundEngine {
     }
   }
 
-  playTheme(name) {
-    if (this.currentTheme === name) return;
+  // Fetch a recorded theme early, so it starts the moment it is wanted.
+  preload(name) {
+    const url = RECORDED[name]?.[this.amigaMix ? 'amiga' : 'hd'];
+    if (url && !this.files.has(url)) {
+      const bytes = fetch(url).then(r => { if (!r.ok) throw new Error(`${url}: ${r.status}`); return r.arrayBuffer(); });
+      bytes.catch(() => this.files.delete(url));
+      this.files.set(url, bytes);
+    }
+    return url;
+  }
+
+  async _playRecording(name, offset = 0) {
+    this._stopRecording();
+    const rec = this.recording = { source: null, began: 0 };
+    try {
+      const url = this.preload(name);
+      if (!this.decoded.has(url)) {
+        const audio = this.files.get(url).then(bytes => this.ctx.decodeAudioData(bytes));
+        audio.catch(() => { this.decoded.delete(url); this.files.delete(url); });
+        this.decoded.set(url, audio);
+      }
+      const audio = await this.decoded.get(url);
+      if (this.recording !== rec) return; // the player has already moved on
+      const src = this.ctx.createBufferSource(), g = this.ctx.createGain(), t = this.ctx.currentTime;
+      src.buffer = audio;
+      src.loop = true;
+      g.gain.value = 0.8;
+      src.connect(g); g.connect(this.master); // it has its own hall, so it skips the game's reverb
+      src.start(t, offset % audio.duration);
+      Object.assign(rec, { source: src, gain: g, began: t - offset });
+    } catch {
+      if (this.recording !== rec) return;
+      this.recording = null;
+      this._playSequence(name); // no file (offline, say): fall back to the built-in tune
+    }
+  }
+
+  _stopRecording() {
+    const rec = this.recording;
+    this.recording = null;
+    if (!rec?.source) return;
+    const t = this.ctx.currentTime;
+    rec.gain.gain.setTargetAtTime(0, t, 0.12);
+    rec.source.stop(t + 0.7);
+  }
+
+  playTheme(name, restart = false) {
+    if (this.currentTheme === name && !restart) return;
     this.stopMusic();
     this.currentTheme = name;
-    this.stepIdx = 0;
     if (!this.ctx) return;
+    if (RECORDED[name]) this._playRecording(name);
+    else this._playSequence(name);
+  }
 
-    // 9 Authentic Medieval Themes echoing Jim Cuomo's 1986 Defender of the Crown score
+  _playSequence(name) {
+    this.stepIdx = 0;
+
+    // Medieval themes echoing Jim Cuomo's 1986 Defender of the Crown score
     const THEMES = {
       intro: {
         tempo: 225, // ms per 8th note — grand brass fanfare in D Mixolydian
@@ -281,6 +345,7 @@ class SoundEngine {
 
   stopMusic() {
     this.currentTheme = null;
+    this._stopRecording();
     if (this.seqTimer) {
       clearInterval(this.seqTimer);
       this.seqTimer = null;

@@ -1,86 +1,129 @@
 import { sound } from './audio.js';
+import { W, H, clamp, lerp, SceneView, loadImage, ready, drawBackdrop, softShadow, puff, vignette, dyeCloth, imgW, imgH } from './stage.js';
 
-// 2026 Pure Museum-Grade Cinematic War-Film Battle Engine (60 FPS)
-// ZERO vector puppets, ZERO yellow floating orb blobs, ZERO empty hillside flashes!
-// Always centers on our breathtaking 2026 oil-painted Saxon heavy cavalry charge (battle_charge.jpg)
-// with dynamic cinema camera choreography, high-sky feathered arrow volleys, muddy hoof-dust plumes,
-// distant flaming catapult meteors, and glowing victory dawn crossfade!
+// Field battle. The two hosts on screen are the two armies: figures thin out as men fall,
+// and the line moves towards whoever is losing.
+const ROUND = 0.9;          // seconds between exchanges of blows
+const MAX_FOOT = 20, MAX_HORSE = 5;
+const GROUND = { top: H * 0.68, bottom: H * 0.955 };
+
 export class BattleGame {
   constructor(canvas, opts) {
+    this.view = new SceneView(canvas, 900);
     this.canvas = canvas;
-    this.ctx = canvas.getContext('2d');
     this.territoryName = opts.territoryName;
     this.playerLord = opts.playerLord;
     this.enemyName = opts.enemyName;
     this.enemyColor = opts.enemyColor || '#9c2424';
     this.enemyLeadership = opts.enemyLeadership ?? 6;
-    this.pArmy = { ...opts.playerArmy };
-    this.eArmy = { ...opts.enemyArmy };
-    this.wallBonus = opts.wallBonus || 0;
+    const own = a => ({ soldiers: a.soldiers || 0, knights: a.knights || 0, catapults: a.catapults || 0 });
+    this.pArmy = own(opts.playerArmy);
+    this.eArmy = own(opts.enemyArmy);
+    // 'field' in the open, 'storm' when you attack a castle, 'defend' when yours is attacked.
+    this.mode = opts.mode || 'field';
+    this.enemyWall = this.mode === 'storm' ? opts.wall || 0 : 0;
+    this.playerWall = this.mode === 'defend' ? opts.wall || 0 : 0;
     this.robinBoost = !!opts.robinBoost;
     this.artMode = opts.artMode || 'hd';
     this.onComplete = opts.onComplete;
 
-    this.bgCharge = new Image(); this.bgCharge.src = '/art/hd/battle_charge.jpg';
-    this.bgDawn = new Image(); this.bgDawn.src = '/art/hd/coronation.jpg';
-    this.bgAmiga = new Image(); this.bgAmiga.src = '/art/amiga/surprise.png';
-    this.heroPortrait = new Image(); this.heroPortrait.src = `/art/hd/${opts.playerLord.portrait || 'hero_wilfred.jpg'}`;
+    const castle = this.mode !== 'field';
+    this.bgHd = loadImage(castle ? '/art/hd/siege.jpg' : '/art/hd/battle.jpg');
+    this.bgAmiga = loadImage(castle ? '/art/amiga/siege.png' : '/art/hd/battle.jpg');
+    this.art = Object.fromEntries(['foot_a', 'foot_b', 'cav_lance', 'cav_pair', 'cav_front'].map(n => [n, loadImage(`/art/hd/sprites/${n}.webp`)]));
+    this.boulderHd = loadImage('/art/hd/sprites/siege_boulder.png');
 
     this.tactic = 'stand';
     this.t = 0;
-    this.roundTimer = 0;
-    this.clashOffset = 0;
-    this.victoryFade = 0;
+    this.roundTimer = -0.6;
+    this.line = 0;            // -1 (you are pushed back) … 1 (they are)
+    this.shake = 0;
     this.finished = false;
     this.finishTimer = 0;
     this.outcome = null;
+    this.glow = 0;
     this.arrows = [];
     this.smoke = [];
-    this.embers = [];
     this.boulders = [];
-    this.shake = 0;
-    this.banner = this.robinBoost
-      ? 'ROBIN OF LOCKSLEY’S ARCHERS DARKEN THE SKY FROM THE WOODS! COMMAND YOUR HOST!'
-      : this.wallBonus > 0
-        ? `STORMING ${this.territoryName.toUpperCase()} CASTLE! COMMAND YOUR ASSAULT HOST!`
-        : `BATTLE FOR ${this.territoryName.toUpperCase()}! CHOOSE YOUR TACTICS AS THE HOSTS COLLIDE!`;
+    this.fallen = [];
+    this.hosts = { p: this._muster(this.pArmy, 1), e: this._muster(this.eArmy, -1) };
 
-    // Pre-seed subtle sunlit hoof-dust clouds along the lower mud road
-    for (let i = 0; i < 12; i++) {
-      this.smoke.push({
-        x: 140 + Math.random() * 1000, y: 560 + Math.random() * 120,
-        vx: -28 - Math.random() * 35, vy: -8 - Math.random() * 14,
-        r: 36 + Math.random() * 48, grow: 14, alpha: 0.22,
-        col: [188, 170, 138], life: 2.2 + Math.random() * 2, maxLife: 4.2
-      });
-    }
-
+    const place = this.territoryName;
+    this.banner = this.mode === 'defend' ? `${place} is under attack. Hold the walls!`
+      : this.mode === 'storm' ? `Storm ${place} Castle! Choose how your men attack.`
+        : this.robinBoost ? 'Robin’s archers are in the trees behind you. Command your men!'
+          : `The battle for ${place}. Choose your tactics.`;
     sound.playHorn([62, 65, 69, 74]);
   }
 
   destroy() {}
+
+  forfeit() { this.setTactic('retreat'); this.finishTimer = 0; }
+
+  // Turn an army into figures standing in ranks. side: 1 faces right (you), -1 faces left.
+  _muster(army, side) {
+    const units = [];
+    const foot = Math.min(MAX_FOOT, army.soldiers), horse = Math.min(MAX_HORSE, army.knights);
+    const rows = foot > 10 ? 4 : foot > 4 ? 3 : 2;
+    for (let i = 0; i < foot; i++) {
+      const row = i % rows, rank = Math.floor(i / rows);
+      units.push({ kind: 'foot', art: (i * 7 + row) % 3 ? 'foot_a' : 'foot_b', depth: (row + 0.5 + (Math.random() - 0.5) * 0.5) / rows, back: 26 + rank * 74 + (row % 2) * 34 + Math.random() * 16 });
+    }
+    for (let i = 0; i < horse; i++) {
+      units.push({ kind: 'horse', art: 'cav_lance', depth: [0.92, 0.12, 0.6, 0.34, 0.78][i], back: 110 + i * 84 + Math.random() * 24 });
+    }
+    for (const u of units) Object.assign(u, { ph: Math.random() * 6.28, off: 260 + Math.random() * 60, alive: true });
+    return { units, side, foot0: Math.max(1, army.soldiers), horse0: Math.max(1, army.knights), footN: foot, horseN: horse };
+  }
+
+  _thin(host, army) {
+    const cull = (kind, want) => {
+      const men = host.units.filter(u => u.alive && u.kind === kind).sort((a, b) => a.back - b.back);
+      while (men.length > want) {
+        const u = men.splice(Math.floor(Math.random() * Math.min(4, men.length)), 1)[0];
+        u.alive = false;
+        this.fallen.push({ ...u, side: host.side, x: this._unitX(host, u), t: 0 });
+      }
+    };
+    const share = (n, n0, shown) => (n <= 0 ? 0 : Math.max(1, Math.ceil(n / n0 * shown)));
+    cull('foot', share(army.soldiers, host.foot0, host.footN));
+    cull('horse', share(army.knights, host.horse0, host.horseN));
+  }
+
+  _unitX(host, u) {
+    const mine = host.side === 1;
+    let reach = u.back + u.off;
+    if (u.kind === 'horse') {
+      if (mine && this.tactic === 'ferocious') reach -= 90 + Math.max(0, Math.sin(this.t * 2.4 + u.ph)) * 60;
+      if (mine && this.tactic === 'outflank') reach -= 150 + Math.max(0, Math.sin(this.t * 1.8 + u.ph)) * 110;
+    } else if (mine && this.tactic === 'ferocious') reach -= 16;
+    return W * (0.5 + this.line * 0.2) - host.side * reach;
+  }
 
   setTactic(tac) {
     if (this.finished) return;
     this.tactic = tac;
     sound.playClick();
     if (tac === 'ferocious') {
-      this.banner = 'FEROCIOUS ATTACK! SAXON HEAVY CAVALRY SURGES INTO THE BREACH!';
-      sound.playHorn([69, 74]);
-      sound.playHooves(0.85, 1.08);
+      this.banner = 'Ferocious attack! You hit harder, and lose more men doing it.';
+      sound.playHorn([69, 74]); sound.playHooves(0.85, 1.08);
     } else if (tac === 'stand') {
-      this.banner = 'STAND AND FIGHT! SHIELDS LOCKED IN AN UNBROKEN SAXON WALL!';
+      this.banner = 'Stand and fight. Shields locked, fewer losses.';
     } else if (tac === 'outflank') {
-      this.banner = 'OUTFLANKING CHARGE! HEAVY KNIGHTS SWEEP AROUND THE NORMAN FLANK!';
-      sound.playHooves(0.75, 1.05);
+      this.banner = this.pArmy.knights > 0 ? 'Your knights sweep round their flank!' : 'You have no knights left to outflank them.';
+      if (this.pArmy.knights > 0) sound.playHooves(0.75, 1.05);
     } else if (tac === 'retreat') {
-      this.banner = 'WILD RETREAT! SOUND THE HORNS AND PRESERVE YOUR SURVIVING HOST!';
+      this.banner = 'Sound the retreat! Save what men you can.';
       sound.playHorn([62, 57, 53]);
-      this.pArmy.soldiers = Math.max(0, Math.floor(this.pArmy.soldiers * 0.85));
-      this.finished = true;
-      this.finishTimer = 1.6;
-      this.outcome = { won: false, retreated: true, playerArmy: this.pArmy, enemyArmy: this.eArmy };
+      this.pArmy.soldiers = Math.floor(this.pArmy.soldiers * 0.85);
+      this._end({ won: false, retreated: true }, 1.6);
     }
+  }
+
+  _end(result, wait) {
+    this.finished = true;
+    this.finishTimer = wait;
+    this.outcome = { ...result, playerArmy: this.pArmy, enemyArmy: this.eArmy };
   }
 
   _total(a) {
@@ -109,104 +152,89 @@ export class BattleGame {
 
   _clashRound() {
     const pLead = this.playerLord.leadership + (this.robinBoost ? 2.5 : 0);
-    const pPow = this._power(this.pArmy, pLead, 0);
-    const ePow = this._power(this.eArmy, this.enemyLeadership, this.wallBonus);
+    const pPow = this._power(this.pArmy, pLead, this.playerWall);
+    const ePow = this._power(this.eArmy, this.enemyLeadership, this.enemyWall);
 
-    let pOff = 1.0, pDef = 1.0;
-    if (this.tactic === 'ferocious') { pOff = 1.38; pDef = 1.32; }
-    else if (this.tactic === 'outflank') { pOff = this.pArmy.knights > 0 ? 1.24 : 0.95; pDef = 0.92; }
-    else { pOff = 1.0; pDef = 0.86; }
+    // Stand & fight is steady. A ferocious attack is quick and wild: the weaker side's gamble.
+    // Outflanking is only as good as the share of knights you have to do it with.
+    const horse = Math.min(1, this.pArmy.knights * 6 / Math.max(1, this.pArmy.soldiers + this.pArmy.knights));
+    let pOff = 1.0, pDef = 0.9, swing = 0.5;
+    if (this.tactic === 'ferocious') { pOff = 1.5; pDef = 1.36; swing = 0.85; }
+    else if (this.tactic === 'outflank') { pOff = 0.86 + horse * 0.3; pDef = 1.04 - horse * 0.12; swing = 0.7; }
 
-    const ratio = (pPow + 6) / (ePow + 6);
-    const eLoss = Math.max(1, Math.round((2.2 + Math.random() * 2.4) * pOff * Math.pow(ratio, 0.58) * (this.robinBoost ? 1.25 : 1)));
-    const pLoss = Math.max(0, Math.round((1.8 + Math.random() * 2.1) * pDef * Math.pow(1 / ratio, 0.58)));
+    // Fortune turns one way or the other each round, so an even fight is a gamble and a mismatch is not.
+    const ratio = (pPow + 6) / (ePow + 6), luck = 1 + (Math.random() * 2 - 1) * swing;
+    const some = v => Math.floor(v + Math.random()); // keeps small losses from always rounding the same way
+    const eLoss = Math.max(1, some(3.05 * pOff * luck * Math.pow(ratio, 0.58) * (this.robinBoost ? 1.25 : 1)));
+    const pLoss = some(3.05 * pDef * (2 - luck) * Math.pow(1 / ratio, 0.58));
 
     this._applyLoss(this.eArmy, eLoss);
     if (this._total(this.eArmy) > 0 && pLoss > 0) this._applyLoss(this.pArmy, pLoss);
 
-    this.shake = this.tactic === 'ferocious' ? 0.65 : 0.36;
+    this._thin(this.hosts.p, this.pArmy);
+    this._thin(this.hosts.e, this.eArmy);
+    this.shake = this.tactic === 'ferocious' ? 0.5 : 0.25;
     sound.playSwordClang(Math.random() < 0.38);
 
-    const W = this.canvas.width, H = this.canvas.height;
-
-    // Warm sunlit turf dust & war smoke rising naturally from the lower mud road & distant horizon!
-    for (let i = 0; i < 6; i++) {
+    const cx = W * (0.5 + this.line * 0.2);
+    for (let i = 0; i < 5; i++) {
       this.smoke.push({
-        x: W * (0.12 + Math.random() * 0.76),
-        y: H * (0.78 + Math.random() * 0.14),
-        vx: -42 - Math.random() * 38, vy: -16 - Math.random() * 22,
-        r: 28 + Math.random() * 44, grow: 22, alpha: 0.28,
-        col: i % 3 === 0 ? [98, 86, 68] : [196, 178, 144],
-        life: 1.8 + Math.random() * 1.4, maxLife: 3.2
+        x: cx + (Math.random() - 0.5) * 420, y: lerp(GROUND.top + 20, GROUND.bottom, Math.random()),
+        vx: (Math.random() - 0.5) * 40, vy: -8 - Math.random() * 14, r: 22 + Math.random() * 26, grow: 26,
+        life: 1.5 + Math.random(), max: 2.5
       });
     }
-    // Floating hot battlefield embers drifting diagonally across the wind
-    for (let i = 0; i < 10; i++) {
-      this.embers.push({
-        x: W * (0.15 + Math.random() * 0.75), y: H * (0.55 + Math.random() * 0.35),
-        vx: -55 - Math.random() * 85, vy: -35 - Math.random() * 65,
-        r: 1.4 + Math.random() * 2.0, life: 0.9 + Math.random() * 0.9
-      });
-    }
-    // High-sky parabolic arrow volleys arcing strictly through the stormy clouds above the horsemen!
-    const allyCount = this.robinBoost ? 14 : 7;
-    for (let i = 0; i < allyCount; i++) {
-      this.arrows.push({
-        x: W * (0.04 + Math.random() * 0.18), y: H * (0.28 + Math.random() * 0.10),
-        vx: 460 + Math.random() * 160, vy: -145 - Math.random() * 55,
-        life: 1.05
-      });
-    }
-    for (let i = 0; i < 6; i++) {
-      this.arrows.push({
-        x: W * (0.78 + Math.random() * 0.18), y: H * (0.28 + Math.random() * 0.10),
-        vx: -460 - Math.random() * 160, vy: -145 - Math.random() * 55,
-        life: 1.05
-      });
-    }
-    // High-arcing blazing catapult meteor across the stormy sky if catapults are engaged
-    if (this.pArmy.catapults > 0 && Math.random() < 0.55) {
-      this.boulders.push({ x: W * 0.08, y: H * 0.36, vx: 420, vy: -220, life: 1.25 });
-    }
+    const volley = (n, side) => {
+      for (let i = 0; i < n; i++) {
+        const from = side > 0 ? W * (-0.02 + Math.random() * 0.22) : W * (0.8 + Math.random() * 0.22);
+        this.arrows.push({ x0: from, x1: cx + side * (90 + Math.random() * 330), y0: H * 0.72, y1: lerp(GROUND.top, GROUND.bottom, Math.random()) - 10, t: -Math.random() * 0.35, dur: 0.95 + Math.random() * 0.2, h: 330 + Math.random() * 90 });
+      }
+    };
+    if (this.pArmy.soldiers > 3) volley(this.robinBoost ? 16 : 5, 1);
+    if (this.eArmy.soldiers > 3) volley(5, -1);
+    const lob = side => this.boulders.push({ x0: side > 0 ? -40 : W + 40, x1: cx + side * (150 + Math.random() * 200), t: 0, dur: 1.2 });
+    if (this.pArmy.catapults > 0 && Math.random() < 0.5) lob(1);
+    if (this.eArmy.catapults > 0 && Math.random() < 0.5) lob(-1);
 
     if (this._total(this.eArmy) <= 0) {
-      this.finished = true;
-      this.finishTimer = 2.1;
-      this.banner = this._total(this.pArmy) <= 0
-        ? 'VICTORY — THOUGH YOUR ARMY IS LAID WASTE!'
-        : `GLORIOUS VICTORY! ${this.territoryName.toUpperCase()} FALLS TO YOUR BANNER!`;
-      this.outcome = { won: true, retreated: false, playerArmy: this.pArmy, enemyArmy: this.eArmy };
+      this.banner = this.mode === 'defend' ? `The attack is broken. ${this.territoryName} holds!` : `Victory! ${this.territoryName} is yours.`;
+      this._end({ won: true, retreated: false }, 2.4);
       sound.playHorn([60, 64, 67, 72]);
     } else if (this._total(this.pArmy) <= 0) {
-      this.finished = true;
-      this.finishTimer = 2.2;
-      this.banner = 'YOUR HOST IS SHATTERED! SURVIVORS FLEE BACK TO THE NORTH!';
-      this.outcome = { won: false, retreated: false, playerArmy: this.pArmy, enemyArmy: this.eArmy };
+      this.banner = this.mode === 'defend' ? `${this.territoryName} has fallen.` : 'Your army is destroyed.';
+      this._end({ won: false, retreated: false }, 2.2);
       sound.playHorn([57, 53, 50]);
     }
   }
 
+  _shareNow() {
+    const lead = this.playerLord.leadership + (this.robinBoost ? 2.5 : 0);
+    const p = this._power(this.pArmy, lead, this.playerWall), e = this._power(this.eArmy, this.enemyLeadership, this.enemyWall);
+    return p / Math.max(1, p + e);
+  }
+
   step(dt) {
     this.t += dt;
-    this.shake = Math.max(0, this.shake - dt * 2.2);
-
-    const pPow = this._power(this.pArmy, this.playerLord.leadership, 0);
-    const ePow = this._power(this.eArmy, this.enemyLeadership, this.wallBonus);
-    const targetPush = ((pPow - ePow) / Math.max(10, pPow + ePow)) * 0.9;
-    this.clashOffset += (targetPush - this.clashOffset) * Math.min(1, dt * 2.5);
-
-    if (this.finished && this.outcome?.won) {
-      this.victoryFade = Math.min(0.65, this.victoryFade + dt * 0.45);
+    this.shake = Math.max(0, this.shake - dt * 2);
+    this.line += ((this._shareNow() - 0.5) * 1.6 - this.line) * Math.min(1, dt * 1.6);
+    for (const host of [this.hosts.p, this.hosts.e]) {
+      const leaving = this.finished && (this.outcome.won ? host.side === -1 : host.side === 1);
+      for (const u of host.units) u.off = leaving ? u.off + dt * 260 : Math.max(0, u.off - dt * (u.kind === 'horse' ? 420 : 330));
     }
-
-    for (const a of this.arrows) { a.x += a.vx * dt; a.y += a.vy * dt; a.vy += 280 * dt; a.life -= dt; }
-    this.arrows = this.arrows.filter(a => a.life > 0 && a.y < this.canvas.height * 0.48);
+    if (this.finished && this.outcome.won) this.glow = Math.min(1, this.glow + dt * 0.7);
+    for (const f of this.fallen) f.t += dt;
+    for (const a of this.arrows) a.t += dt;
+    this.arrows = this.arrows.filter(a => a.t < a.dur + 0.5);
+    for (const b of this.boulders) {
+      b.t += dt;
+      if (b.t >= b.dur) {
+        this.shake = Math.max(this.shake, 0.4);
+        for (let i = 0; i < 7; i++) this.smoke.push({ x: b.x1 + (Math.random() - 0.5) * 70, y: H * 0.8 + (Math.random() - 0.5) * 24, vx: (Math.random() - 0.5) * 90, vy: -30 - Math.random() * 60, r: 18, grow: 44, life: 1.3, max: 1.3 });
+      }
+    }
+    this.boulders = this.boulders.filter(b => b.t < b.dur);
     for (const s of this.smoke) { s.x += s.vx * dt; s.y += s.vy * dt; s.r += s.grow * dt; s.life -= dt; }
-    this.smoke = this.smoke.filter(s => s.life > 0).slice(-80);
-    for (const em of this.embers) { em.x += em.vx * dt; em.y += em.vy * dt; em.life -= dt; }
-    this.embers = this.embers.filter(em => em.life > 0);
-    for (const b of this.boulders) { b.x += b.vx * dt; b.y += b.vy * dt; b.vy += 320 * dt; b.life -= dt; }
-    this.boulders = this.boulders.filter(b => b.life > 0);
+    this.smoke = this.smoke.filter(s => s.life > 0).slice(-70);
 
     if (this.finished) {
       this.finishTimer -= dt;
@@ -216,123 +244,85 @@ export class BattleGame {
       }
       return;
     }
-
     this.roundTimer += dt;
-    if (this.roundTimer >= 0.72) {
-      this.roundTimer = 0;
-      this._clashRound();
-    }
+    if (this.roundTimer >= ROUND) { this.roundTimer = 0; this._clashRound(); }
+  }
+
+  _drawUnit(g, u, side, x, dead = 0) {
+    const horse = u.kind === 'horse';
+    const img = dyeCloth(this.art[u.art], side === 1 ? this.playerLord.color : this.enemyColor);
+    if (!img) return;
+    const y = lerp(GROUND.top, GROUND.bottom, u.depth), size = lerp(0.62, 1, u.depth);
+    const h = (horse ? 268 : 222) * size, w = h * imgW(img) / imgH(img);
+    const moving = !dead && (u.off > 0 || (horse && side === 1 && this.tactic !== 'stand'));
+    const gait = Math.sin(this.t * (horse ? 11 : 9) + u.ph);
+    const jab = !dead && !this.finished && !horse && u.back < 110 ? Math.max(0, Math.sin(this.t * 5 + u.ph)) : 0;
+    if (dead < 0.5) softShadow(g, x, y - 2, w * (horse ? 0.4 : 0.34), h * 0.055, 0.55 * (1 - dead * 2), '16, 17, 8');
+    g.save();
+    g.translate(x + side * jab * 13 * size, y - (moving ? Math.abs(gait) * (horse ? 8 : 4) * size : 0));
+    g.scale(side, 1);
+    if (dead) {
+      const f = Math.min(1, dead * 2.4), e = f * f * (3 - 2 * f);
+      g.globalAlpha = clamp(3.4 - dead * 1.1, 0, 1);
+      if (horse) { g.translate(0, h * 0.10 * e); g.rotate(-e * 0.9); g.globalAlpha *= 1 - e * 0.35; } else { g.translate(0, -h * 0.04 * e); g.rotate(-e * 1.45); }
+    } else g.rotate((jab * 5 + (moving ? gait * (horse ? 1.6 : 1.2) : 0)) * Math.PI / 180);
+    g.drawImage(img, -w * (horse ? 0.5 : 0.44), -h, w, h);
+    g.restore();
+  }
+
+  getHud() {
+    const men = a => `${a.soldiers} ${a.soldiers === 1 ? 'soldier' : 'soldiers'}, ${a.knights} ${a.knights === 1 ? 'knight' : 'knights'}${a.catapults ? `, ${a.catapults} ${a.catapults === 1 ? 'catapult' : 'catapults'}` : ''}`;
+    const wall = w => `Walls +${Math.round(w * 0.5)}%`;
+    const extra = this.enemyWall ? `${wall(this.enemyWall)} for them` : this.playerWall ? `${wall(this.playerWall)} for you` : this.robinBoost ? 'Sherwood archers with you' : 'Who is winning';
+    return {
+      left: { title: this.playerLord.short, sub: men(this.pArmy) },
+      mid: { title: `Battle for ${this.territoryName}`, sub: extra, tug: { v: this._shareNow(), a: this.playerLord.color, b: this.enemyColor } },
+      right: { title: this.enemyName, sub: men(this.eArmy) },
+      banner: this.banner
+    };
   }
 
   render() {
-    const g = this.ctx;
-    const W = this.canvas.width, H = this.canvas.height;
-    const img = this.artMode === 'amiga' ? this.bgAmiga : this.bgCharge;
-
+    const amiga = this.artMode === 'amiga';
+    const g = this.view.begin(amiga);
     g.save();
-    // Dynamic cinema camera choreography across the oil-painted heavy cavalry charge!
-    const rush = this.tactic === 'ferocious' ? 0.055 : this.tactic === 'outflank' ? 0.038 : 0.018;
-    const zoom = 1.04 + rush + Math.sin(this.t * 0.48) * 0.025;
-    const panX = this.clashOffset * -24 + Math.sin(this.t * 0.36) * 14 + (this.shake ? (Math.random() - 0.5) * 14 * this.shake : 0);
-    const panY = (this.tactic === 'ferocious' ? Math.sin(this.t * 15) * 3.5 : Math.sin(this.t * 8) * 1.4) + (this.shake ? (Math.random() - 0.5) * 10 * this.shake : 0);
-    g.translate(W / 2 + panX, H / 2 + panY);
-    g.scale(zoom, zoom);
-    g.translate(-W / 2, -H / 2);
+    g.translate((Math.random() - 0.5) * 12 * this.shake, (Math.random() - 0.5) * 9 * this.shake);
+    drawBackdrop(g, amiga ? this.bgAmiga : this.bgHd, '#3d4d35', amiga ? 0 : 10);
 
-    g.imageSmoothingEnabled = this.artMode !== 'amiga';
-    if (img.complete && img.naturalWidth) g.drawImage(img, 0, 0, W, H);
-    else { g.fillStyle = '#3d4d35'; g.fillRect(0, 0, W, H); }
-
-    // Golden dawn victory glow crossfade on triumph!
-    if (this.artMode !== 'amiga' && this.victoryFade > 0.01 && this.bgDawn.complete && this.bgDawn.naturalWidth) {
-      g.save();
-      g.globalAlpha = this.victoryFade;
-      g.drawImage(this.bgDawn, 0, 0, W, H);
-      g.restore();
+    const list = this.fallen.map(f => ({ d: f.depth - 0.02, draw: () => this._drawUnit(g, f, f.side, f.x, Math.max(0.01, f.t)) }));
+    for (const host of [this.hosts.e, this.hosts.p]) {
+      for (const u of host.units) if (u.alive) list.push({ d: u.depth, draw: () => this._drawUnit(g, u, host.side, this._unitX(host, u)) });
     }
+    list.sort((a, b) => a.d - b.d).forEach(o => o.draw());
 
-    // Subtle high-sky dark-wood feathered arrow arcs strictly across the stormy clouds!
-    g.strokeStyle = 'rgba(42, 34, 24, 0.72)';
-    g.lineWidth = 1.8;
+    for (const s of this.smoke) puff(g, s.x, s.y, s.r, '176, 158, 122', s.life / s.max * 0.26);
+    g.strokeStyle = 'rgba(38, 29, 20, 0.85)';
+    g.lineWidth = amiga ? 4 : 1.8;
     for (const a of this.arrows) {
-      g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(a.x - a.vx * 0.036, a.y - a.vy * 0.036); g.stroke();
+      if (a.t < 0) continue;
+      const pos = u => [lerp(a.x0, a.x1, u), lerp(a.y0, a.y1, u) - Math.sin(u * Math.PI) * a.h];
+      const u = Math.min(1, a.t / a.dur), [x, y] = pos(u), [px, py] = pos(u - 0.02);
+      const n = Math.hypot(x - px, y - py) || 1;
+      g.globalAlpha = a.t > a.dur ? 1 - (a.t - a.dur) * 2 : 1;
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x - (x - px) / n * 30, y - (y - py) / n * 30); g.stroke();
     }
-
-    // Distant soaring blazing catapult meteor across the storm clouds
+    g.globalAlpha = 1;
     for (const b of this.boulders) {
-      g.save(); g.globalCompositeOperation = 'lighter';
-      const bg = g.createRadialGradient(b.x, b.y, 1, b.x, b.y, 18);
-      bg.addColorStop(0, '#fff7c2'); bg.addColorStop(0.35, 'rgba(255,118,22,0.85)'); bg.addColorStop(1, 'rgba(255,40,0,0)');
-      g.fillStyle = bg; g.beginPath(); g.arc(b.x, b.y, 18, 0, Math.PI * 2); g.fill();
+      if (!ready(this.boulderHd)) break;
+      const u = b.t / b.dur, x = lerp(b.x0, b.x1, u), y = lerp(H * 0.6, H * 0.8, u) - Math.sin(u * Math.PI) * H * 0.42;
+      g.save(); g.translate(x, y); g.rotate(b.t * 6); g.drawImage(this.boulderHd, -15, -15, 30, 30); g.restore();
+    }
+    if (this.glow > 0) {
+      // Victory: the clouds part. A warm wash, not a second painting laid over the first.
+      g.save();
+      g.globalCompositeOperation = 'soft-light';
+      const s = g.createRadialGradient(W * 0.6, H * 0.28, 0, W * 0.6, H * 0.28, W * 0.8);
+      s.addColorStop(0, `rgba(255, 214, 128, ${this.glow * 0.95})`); s.addColorStop(1, `rgba(255, 176, 90, ${this.glow * 0.4})`);
+      g.fillStyle = s; g.fillRect(0, 0, W, H);
       g.restore();
     }
-
-    // Soft sunlit mud-dust clouds rising organically from beneath the thundering hooves
-    for (const s of this.smoke) {
-      const al = Math.max(0, (s.life / s.maxLife) * s.alpha);
-      const sg = g.createRadialGradient(s.x, s.y, 2, s.x, s.y, s.r);
-      sg.addColorStop(0, `rgba(${s.col[0]},${s.col[1]},${s.col[2]},${al})`);
-      sg.addColorStop(1, `rgba(${s.col[0]},${s.col[1]},${s.col[2]},0)`);
-      g.fillStyle = sg; g.beginPath(); g.arc(s.x, s.y, s.r, 0, Math.PI * 2); g.fill();
-    }
-
-    // Fine drifting glowing battlefield sparks & embers
-    g.save(); g.globalCompositeOperation = 'lighter';
-    for (const em of this.embers) {
-      g.globalAlpha = Math.min(1, em.life);
-      g.fillStyle = '#ffcf72';
-      g.beginPath(); g.arc(em.x, em.y, em.r, 0, Math.PI * 2); g.fill();
-    }
+    if (!amiga) vignette(g, 0.4);
     g.restore();
-
-    // Subtle filmic vignette
-    const vig = g.createRadialGradient(W * 0.5, H * 0.5, W * 0.30, W * 0.5, H * 0.5, W * 0.66);
-    vig.addColorStop(0, 'rgba(0,0,0,0)');
-    vig.addColorStop(1, 'rgba(8, 6, 4, 0.52)');
-    g.fillStyle = vig; g.fillRect(0, 0, W, H);
-    g.restore();
-
-    // Top Sculpted Cinematic Battle Header with Hero Portrait & Tug-of-War Momentum Bar
-    g.save();
-    g.fillStyle = 'rgba(14, 10, 7, 0.90)';
-    g.fillRect(0, 0, W, 84);
-    g.strokeStyle = '#d4a64c'; g.lineWidth = 1.6;
-    g.beginPath(); g.moveTo(0, 84); g.lineTo(W, 84); g.stroke();
-
-    if (this.heroPortrait.complete && this.heroPortrait.naturalWidth) {
-      g.drawImage(this.heroPortrait, 14, 11, 62, 62);
-      g.strokeStyle = '#e5bd5c'; g.lineWidth = 2; g.strokeRect(14, 11, 62, 62);
-    }
-
-    const fmt = a => `${a.soldiers} Soldier${a.soldiers === 1 ? '' : 's'} · ${a.knights} Knight${a.knights === 1 ? '' : 's'} · ${a.catapults} Catapult${a.catapults === 1 ? '' : 's'}`;
-    g.fillStyle = '#fae19c'; g.font = 'bold 15px Georgia, serif'; g.textAlign = 'left';
-    g.fillText(`YOUR HOST (${this.playerLord.short})`, 88, 30);
-    g.fillStyle = '#e7f2ff'; g.font = 'bold 13px system-ui';
-    g.fillText(fmt(this.pArmy), 88, 56);
-
-    const pNow = this._power(this.pArmy, this.playerLord.leadership, 0);
-    const eNow = this._power(this.eArmy, this.enemyLeadership, this.wallBonus);
-    const share = pNow / Math.max(1, pNow + eNow);
-    const bx = W * 0.37, bw = W * 0.26;
-    g.fillStyle = '#f5cb66'; g.font = 'bold 12px system-ui'; g.textAlign = 'center';
-    g.fillText(`BATTLE FOR ${this.territoryName.toUpperCase()}  ·  ${this.tactic.toUpperCase()}`, W / 2, 24);
-    g.fillStyle = this.enemyColor; g.fillRect(bx, 34, bw, 14);
-    g.fillStyle = this.playerLord.color; g.fillRect(bx, 34, bw * share, 14);
-    g.strokeStyle = '#f2d388'; g.lineWidth = 1.4; g.strokeRect(bx, 34, bw, 14);
-    g.fillStyle = '#fff5d1'; g.fillRect(bx + bw * share - 2, 31, 4, 20);
-    g.fillStyle = '#d9c59a'; g.font = '600 11px system-ui';
-    g.fillText(this.wallBonus ? `CASTLE WALL BONUS +${Math.round(this.wallBonus * 0.5)}%` : (this.robinBoost ? '★ SHERWOOD ARCHERS SUPPORTING' : 'BATTLE MOMENTUM'), W / 2, 68);
-
-    g.fillStyle = '#ff9d8f'; g.font = 'bold 15px Georgia, serif'; g.textAlign = 'right';
-    g.fillText(this.enemyName.toUpperCase(), W - 20, 30);
-    g.fillStyle = '#ffe5de'; g.font = 'bold 13px system-ui';
-    g.fillText(fmt(this.eArmy), W - 20, 56);
-
-    g.fillStyle = 'rgba(14, 10, 7, 0.88)';
-    g.fillRect(W * 0.07, H - 48, W * 0.86, 34);
-    g.strokeStyle = '#d4a64c'; g.strokeRect(W * 0.07, H - 48, W * 0.86, 34);
-    g.fillStyle = '#ffebb2'; g.font = 'bold 12.5px system-ui'; g.textAlign = 'center';
-    g.fillText(this.banner, W / 2, H - 26);
-    g.restore();
+    this.view.end();
   }
 }

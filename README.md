@@ -5,7 +5,7 @@ A faithful 2026 high-resolution web remaster of Cinemaware's 1986 Amiga classic 
 ## Authentic 1986 Amiga Foundations Preserved
 - **Exact 18 Shires of Medieval England & Wales** (`Cumbria` through `Sussex`) with exact pixel-accurate clickable territory masks decoded from `map.scene`, exact monthly shire tax incomes, vassal counts, Sherwood Forest canopy, and adjacency graph extracted directly from the Amiga 68000 `HUNK_DATA` segment.
 - **Exact 4 Playable Saxon Heroes & Rival Norman Barons** (`Wilfred of Ivanhoe`, `Cedric of Rotherwood`, `Geoffrey Longsword`, `Wolfric the Wild`, `Robin of Locksley`, `Brian de Bois-Guilbert`, `Philip Malvoisin`, `Reginald Front-de-Boeuf`) with exact Amiga Leadership, Jousting, and Swordplay stats.
-- **Original 1986 Amiga PCM Audio Samples**: Genuine 8-bit signed Paula PCM audio (`KaKlop.Data` horse hooves and `Clang.Dat` steel sword clash) decoded directly from the ADF disks and layered with a 9-theme Web Audio medieval orchestral/Amiga soundtrack.
+- **Original 1986 Amiga PCM Audio Samples**: Genuine 8-bit signed Paula PCM audio (`KaKlop.Data` horse hooves and `Clang.Dat` steel sword clash) decoded directly from the ADF disks played over a Web Audio soundtrack. The title and character-choice music is the original 1986 score, read note for note from the disks and rendered in high fidelity (`tools/render_original_music.py`); the other themes are new compositions.
 - **2026 HD vs 1986 Amiga Toggle**: Switch seamlessly between museum-grade 2026 painterly oil artwork and authentic decoded 32-color 5-bitplane 1986 Amiga `.scene` plates.
 
 ## Playable Modes
@@ -18,5 +18,6 @@ A faithful 2026 high-resolution web remaster of Cinemaware's 1986 Amiga classic 
 ## Local Development & Verification
 ```bash
 node tests/verify.mjs
+node tests/rules.mjs
 python3 -m http.server 8197
 ```
