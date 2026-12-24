@@ -168,8 +168,8 @@ export function getGarrisonForTerritory(state, terrId) {
     // Troops mustered but not yet marched still stand on the castle walls.
     return camped ? addArmies(lord.homeArmy, lord.campaignArmy) : { ...lord.homeArmy };
   }
-  if (camped) return { soldiers: lord.campaignArmy.soldiers, knights: lord.campaignArmy.knights, catapults: lord.campaignArmy.catapults };
-  return { ...t.garrison };
+  // The shire's own men fight beside an army camped there.
+  return camped ? addArmies(t.garrison, lord.campaignArmy) : { ...t.garrison };
 }
 
 export function addArmies(a, b) {
@@ -188,8 +188,14 @@ export function setGarrisonForTerritory(state, terrId, army) {
     lord.homeArmy = left;
     if (camped) lord.campaignArmy = emptyArmy(lord.homeTerritory);
   } else if (camped) {
-    lord.campaignArmy = { ...left, location: terrId };
-    if (getTotalArmy(left) === 0) lord.campaignArmy.location = lord.homeTerritory;
+    // The army and the shire's own men share the losses.
+    const share = u => {
+      const all = lord.campaignArmy[u] + t.garrison[u];
+      return all ? Math.round(left[u] * lord.campaignArmy[u] / all) : 0;
+    };
+    const mine = { soldiers: share('soldiers'), knights: share('knights'), catapults: share('catapults') };
+    t.garrison = { soldiers: left.soldiers - mine.soldiers, knights: left.knights - mine.knights, catapults: left.catapults - mine.catapults };
+    lord.campaignArmy = { ...mine, location: getTotalArmy(mine) ? terrId : lord.homeTerritory };
   } else {
     t.garrison = left;
   }
@@ -377,16 +383,17 @@ export function advanceMonth(state) {
   }
 
   // Occasional Norman-hosted tournament invitation at Ashby!
-  if (!incomingAttack && state.turn - state.lastTournamentTurn >= 5 && state.turn >= 3 && Math.random() < 0.35) {
+  if (!incomingAttack && state.turn - Math.max(state.lastTournamentTurn, state.lastInviteTurn ?? -5) >= 5 && state.turn >= 3 && Math.random() < 0.35) {
     const hosts = state.activeLordIds.filter(id => id !== state.heroId && state.lords[id].alive);
     if (hosts.length) {
       tournamentInvite = hosts[state.turn % hosts.length];
-      state.lastTournamentTurn = state.turn;
+      state.lastInviteTurn = state.turn;
     }
   }
 
-  // Saved with the game, so reloading the page cannot dodge the fight.
-  state.pendingAction = incomingAttack ? { type: 'invasion', ...incomingAttack } : null;
+  // Saved with the game, so reloading the page can neither dodge the fight nor lose the invitation.
+  state.pendingAction = incomingAttack ? { type: 'invasion', ...incomingAttack }
+    : tournamentInvite !== null ? { type: 'tournament', hostId: tournamentInvite } : null;
 
   for (const e of events) state.chronicle.unshift(e);
   state.chronicle = state.chronicle.slice(0, 32);

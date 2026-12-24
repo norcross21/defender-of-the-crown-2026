@@ -21,7 +21,15 @@ const btnMute = document.getElementById('btnMute');
 const btnMenu = document.getElementById('btnMenu');
 
 let state = loadGame() || null;
-let artMode = state?.artMode || 'hd';
+// The art style and sound chosen last time.
+const SETTINGS_KEY = 'dotc_2026_settings';
+const settings = (() => { try { return JSON.parse(localStorage.getItem(SETTINGS_KEY)) || {}; } catch { return {}; } })();
+let artMode = (settings.art || state?.artMode) === 'amiga' ? 'amiga' : 'hd';
+sound.amigaMix = !!settings.amigaMix;
+sound.muted = !!settings.muted;
+const keepSettings = () => {
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ art: artMode, amigaMix: sound.amigaMix, muted: sound.muted })); } catch {}
+};
 let activeView = 'title'; // title | select | strategy | action
 let mapController = null;
 let mapView = null; // kept between visits so the map is only prepared once
@@ -81,7 +89,9 @@ window.addEventListener('resize', updateTopBar);
 btnArt.onclick = () => {
   sound.init(); sound.playClick();
   artMode = artMode === 'hd' ? 'amiga' : 'hd';
-  if (state) { state.artMode = artMode; saveGame(state); }
+  keepSettings();
+  // Not in the middle of a fight: it would save the price paid without the result.
+  if (state) { state.artMode = artMode; if (activeView !== 'action') saveGame(state); }
   fetchPictures();
   if (actionGame) actionGame.artMode = artMode;
   updateTopBar();
@@ -90,11 +100,13 @@ btnArt.onclick = () => {
 
 btnMix.onclick = () => {
   sound.init(); sound.toggleMix(); sound.playClick();
+  keepSettings();
   updateTopBar();
 };
 
 btnMute.onclick = () => {
   sound.init(); sound.setMuted(!sound.muted);
+  keepSettings();
   updateTopBar();
 };
 
@@ -104,6 +116,20 @@ btnMenu.onclick = () => {
   if (activeView === 'action' && actionGame && inCampaign) { confirmForfeit(); return; }
   renderTitle();
 };
+
+// The second half of a double click must not press whatever has just appeared under the pointer.
+let quietUntil = 0;
+const settle = () => { quietUntil = performance.now() + 320; };
+for (const type of ['click', 'pointerdown']) {
+  window.addEventListener(type, e => {
+    if (e.isTrusted && performance.now() < quietUntil && stage.contains(e.target)) { e.stopImmediatePropagation(); e.preventDefault(); }
+  }, true);
+}
+window.addEventListener('keydown', e => {
+  if (e.code !== 'Escape' || !stage.querySelector('.modal-backdrop')) return;
+  e.stopImmediatePropagation();
+  if (paused || stage.querySelector('.modal-close')) closeModal();
+}, true);
 
 // A dialog over a fight stops the fight, so its keys must not reach it.
 window.addEventListener('keydown', e => { if (paused) e.stopImmediatePropagation(); }, true);
@@ -140,7 +166,8 @@ function stopAction() {
 let modalOnClose = null;
 
 function showModal({ title, kicker = 'Chronicle of England', bodyHtml, buttons = [], sceneHd = '', sceneAmiga = '', dismissible = false, onClose = null }) {
-  const swapping = !!stage.querySelector('.modal-backdrop');
+  const old = stage.querySelector('.modal-backdrop'), swapping = !!old;
+  if (old?.querySelector('h2').textContent !== title) settle();
   closeModal();
   modalOnClose = onClose;
   const ctrl = document.getElementById('actCtrl');
@@ -160,8 +187,11 @@ function showModal({ title, kicker = 'Chronicle of England', bodyHtml, buttons =
     <div class="modal-body">${bodyHtml}</div>
     <div class="btn-row" id="modalBtns"></div>
   `;
+  card.tabIndex = -1;
   bd.appendChild(card);
+  for (const el of stage.children) el.inert = true; // the keyboard cannot reach the buttons underneath
   stage.appendChild(bd);
+  card.focus({ preventScroll: true });
 
   const xBtn = card.querySelector('.modal-close');
   if (xBtn) xBtn.onclick = () => { sound.playClick(); closeModal(); };
@@ -182,6 +212,7 @@ function showModal({ title, kicker = 'Chronicle of England', bodyHtml, buttons =
 
 function closeModal() {
   stage.querySelectorAll('.modal-backdrop').forEach(el => el.remove());
+  for (const el of stage.children) el.inert = false;
   document.getElementById('actCtrl')?.classList.remove('covered');
   const cb = modalOnClose;
   modalOnClose = null;
@@ -260,6 +291,7 @@ function renderTitle() {
       state = saved; state.artMode = artMode;
       renderStrategy();
       if (state.pendingAction?.type === 'invasion') openInvasion(state.pendingAction);
+      else if (state.pendingAction?.type === 'tournament') openTournamentSetup(state.pendingAction.hostId);
       else if (state.pendingAction?.type === 'monthEnd') endPlayerTurn();
     };
   }
@@ -429,12 +461,23 @@ function renderHeroSelect() {
       renderHeroSelect();
     };
   });
-  stage.querySelector('#btnStartCamp').onclick = () => {
-    sound.init(); sound.playHorn([62, 69, 74]);
+  const begin = () => {
+    sound.playHorn([62, 69, 74]);
     state = createNewGame(selectedHero, selectedDiff);
     state.artMode = artMode;
     saveGame(state);
     renderStrategy();
+  };
+  stage.querySelector('#btnStartCamp').onclick = () => {
+    sound.init();
+    const saved = loadGame();
+    if (!saved) { begin(); return; }
+    showModal({
+      title: 'Give up your saved campaign?',
+      kicker: `${getPlayer(saved).name} · ${MONTHS[saved.month]} ${saved.year}`,
+      bodyHtml: '<p>There is room for one campaign. Starting a new one <b>replaces the one you have saved</b>.</p>',
+      buttons: [{ label: 'Keep my campaign', cls: 'gold' }, { label: 'Start afresh', cls: 'crimson', onClick: begin }]
+    });
   };
   stage.querySelector('#btnBackTitle').onclick = () => { sound.playClick(); renderTitle(); };
 }
@@ -720,21 +763,21 @@ function openBuildArmy() {
         <div class="shop-row">
           <div><b>Soldiers</b> (${UNIT_COSTS.soldiers}g) · Home: <b>${p.homeArmy.soldiers}</b></div>
           <div class="qty">
-            <button class="small gold" id="buyS1">+1 (1g)</button>
-            <button class="small gold" id="buyS5">+5 (5g)</button>
-            <button class="small gold" id="buyS10">+10 (10g)</button>
+            <button class="small gold" id="buyS1" ${p.gold < 1 ? 'disabled' : ''}>+1 (1g)</button>
+            <button class="small gold" id="buyS5" ${p.gold < 5 ? 'disabled' : ''}>+5 (5g)</button>
+            <button class="small gold" id="buyS10" ${p.gold < 10 ? 'disabled' : ''}>+10 (10g)</button>
           </div>
         </div>
         <div class="shop-row">
           <div><b>Knights</b> (${UNIT_COSTS.knights}g) · Home: <b>${p.homeArmy.knights}</b></div>
           <div class="qty">
-            <button class="small gold" id="buyK1">+1 (8g)</button>
+            <button class="small gold" id="buyK1" ${p.gold < 8 ? 'disabled' : ''}>+1 (8g)</button>
           </div>
         </div>
         <div class="shop-row">
           <div><b>Catapults</b> (${UNIT_COSTS.catapults}g) · Home: <b>${p.homeArmy.catapults}</b></div>
           <div class="qty">
-            <button class="small gold" id="buyC1">+1 (15g)</button>
+            <button class="small gold" id="buyC1" ${p.gold < 15 ? 'disabled' : ''}>+1 (15g)</button>
           </div>
         </div>
         <div class="shop-row">
@@ -979,7 +1022,7 @@ function handleRaidOutcome(targetLord, terr, hasLady, res) {
     showModal({
       title: 'Captured & Ransomed!',
       kicker: `${terr.name} Dungeons`,
-      bodyHtml: `<p>You fought valiantly, but the Norman watch overwhelmed you. You must pay <b>${ransom} gold</b> to ${targetLord.name} to secure your release.</p>`,
+      bodyHtml: `<p>You fought valiantly, but the castle watch overwhelmed you. You must pay <b>${ransom} gold</b> to ${targetLord.name} to secure your release.</p>`,
       buttons: [{ label: 'Pay Ransom', cls: 'gold', onClick: () => endPlayerTurn() }]
     });
   } else {
@@ -1014,6 +1057,7 @@ function openTournamentSetup(hostId) {
     const oppSpares = getOwnedTerritories(state, opp.id).filter(t => t.homeCastleOf !== opp.id);
     const mySpares = getOwnedTerritories(state, state.heroId).filter(t => t.homeCastleOf !== state.heroId);
     const canLand = oppSpares.length > 0 && mySpares.length > 0;
+    const myStake = mySpares[0];
     if (!canLand) stakes = 'fame';
     if (canLand && (targetShireId === null || !oppSpares.some(t => t.id === targetShireId))) {
       targetShireId = oppSpares[0].id;
@@ -1034,6 +1078,7 @@ function openTournamentSetup(hostId) {
           <button class="small ${stakes === 'fame' ? 'gold' : ''}" id="stFame">Joust for Fame (+${TOURNAMENT_PURSE}g &amp; Leadership)</button>
           <button class="small ${stakes === 'land' ? 'gold' : ''}" id="stLand" ${canLand ? '' : 'disabled'}>Joust for Land ${canLand ? `(${state.territories[targetShireId].name})` : '(Need spare shires)'}</button>
         </div>
+        ${stakes === 'land' ? `<p style="font-size:13.5px">Win and you take <b>${state.territories[targetShireId].name}</b> (${state.territories[targetShireId].income}g a month). Lose and ${opp.short} takes your <b>${myStake.name}</b> (${myStake.income}g a month).</p>` : ''}
       `,
       buttons: [
         {
@@ -1045,10 +1090,10 @@ function openTournamentSetup(hostId) {
             const stakeLabel = stakes === 'land'
               ? `Territory of ${state.territories[targetShireId].name}`
               : 'Champion’s Purse & Royal Fame';
-            startJoust(p, opp, stakeLabel, res => handleJoustOutcome(opp, stakes, targetShireId, mySpares[0]?.id, res));
+            startJoust(p, opp, stakeLabel, res => handleJoustOutcome(opp, stakes, targetShireId, myStake?.id, res));
           }
         },
-        { label: hostId !== null ? 'Decline' : 'Cancel' }
+        hostId !== null ? { label: 'Decline', onClick: () => { state.pendingAction = null; saveGame(state); } } : { label: 'Cancel' }
       ]
     });
 
@@ -1211,6 +1256,7 @@ function endPlayerTurn() {
   const check = checkCampaignEnd(state);
   if (check.ended) { renderEnding(check); return; }
 
+  settle();
   const { incomingAttack, tournamentInvite } = advanceMonth(state);
 
   renderStrategy();
@@ -1258,6 +1304,7 @@ function openInvasion(attack) {
 // 4. ACTION MINI-GAME LAUNCHERS
 // ==========================================
 function mountActionStage(controlsHtml, sceneHd, sceneAmiga) {
+  settle();
   activeView = 'action';
   mapController = null;
   updateTopBar();

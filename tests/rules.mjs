@@ -66,23 +66,40 @@ const fresh = () => {
   assert.equal(S.checkCampaignEnd(st).ended, true);
 }
 { // Long campaigns stay sane, and an attack in progress survives a reload.
-  let sawPending = false;
+  let sawPending = false, sawInvite = false;
   for (let n = 0; n < 40; n++) {
     const { st } = fresh();
     for (let m = 0; m < 40; m++) {
       const r = S.advanceMonth(st);
       for (const l of Object.values(st.lords)) for (const a of [l.homeArmy, l.campaignArmy]) for (const v of men(a)) assert.ok(v >= 0 && Number.isInteger(v), `${l.name} has ${v} troops`);
       for (const t of st.territories) for (const v of men(t.garrison)) assert.ok(v >= 0 && Number.isInteger(v));
-      if (st.pendingAction) {
+      if (st.pendingAction?.type === 'tournament') {
+        sawInvite = true;
+        S.saveGame(st);
+        assert.equal(S.loadGame().pendingAction.hostId, r.tournamentInvite);
+        assert.ok(st.lastTournamentTurn < st.turn, 'an invitation nobody has taken up is not a tournament');
+      } else if (st.pendingAction) {
         sawPending = true;
         S.saveGame(st);
         assert.deepEqual(S.loadGame().pendingAction, st.pendingAction);
         S.resolveInvasion(st, st.pendingAction, { won: true, playerArmy: S.getGarrisonForTerritory(st, st.pendingAction.territoryId), enemyArmy: army(0) });
       }
-      void r;
     }
   }
   assert.ok(sawPending, 'the player was never attacked in 1600 months');
+  assert.ok(sawInvite, 'the player was never invited to a tournament');
+}
+{ // An army camped in a shire fights beside its militia, and neither gains nor loses a man by the counting.
+  const { st, p } = fresh(), t = st.territories[1];
+  t.owner = 0; t.garrison = army(12, 2); p.campaignArmy = { ...army(3, 0, 1), location: 1 };
+  assert.deepEqual(men(S.getGarrisonForTerritory(st, 1)), [15, 2, 1]);
+  for (let s = 0; s <= 15; s++) for (let k = 0; k <= 2; k++) for (let c = 0; c <= 1; c++) {
+    t.garrison = army(12, 2); p.campaignArmy = { ...army(3, 0, 1), location: 1 };
+    S.setGarrisonForTerritory(st, 1, army(s, k, c));
+    assert.deepEqual(men(S.addArmies(t.garrison, p.campaignArmy)), [s, k, c]);
+    assert.ok(t.garrison.soldiers <= 12 && p.campaignArmy.soldiers <= 3 && p.campaignArmy.knights === 0);
+    assert.equal(p.campaignArmy.location, S.getTotalArmy(p.campaignArmy) ? 1 : p.homeTerritory);
+  }
 }
 { // Saves from the live version load.
   const { st } = fresh(), old = JSON.parse(JSON.stringify(st));

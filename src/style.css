@@ -344,6 +344,7 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   box-shadow: 0 24px 70px rgba(0, 0, 0, 0.82);
   animation: fadeIn 0.25s ease both;
 }
+.modal-card:focus { outline: 4px double rgba(125, 83, 38, 0.45); }
 .modal-card.dark {
   background: rgba(16, 11, 8, 0.9);
   color: #f6e9cc; border-color: var(--gold);
