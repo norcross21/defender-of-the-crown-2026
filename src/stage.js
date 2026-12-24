@@ -59,7 +59,7 @@ export class SceneView {
     const k = this.canvas.width / (W - this.offX * 2);
     this.ctx.setTransform(k, 0, 0, k, -this.offX * k, 0);
     this.ctx.imageSmoothingEnabled = true;
-    this.ctx.imageSmoothingQuality = 'high';
+    this.ctx.imageSmoothingQuality = 'medium'; // 'high' looks the same and is four times slower to draw
     return this.ctx;
   }
 
@@ -88,6 +88,10 @@ const amigaStep = v => Math.round(clamp(v, 0, 255) / 17) * 17;
 // The colours of the original siege plate, and a set of the same kind for open country.
 export const SIEGE_INKS = [[102, 119, 68], [119, 102, 85], [68, 51, 34], [153, 136, 119], [102, 85, 68], [68, 153, 187], [238, 221, 204], [68, 85, 34], [170, 153, 136], [51, 34, 17], [204, 187, 170], [68, 68, 68], [136, 153, 102], [204, 136, 102], [153, 102, 68], [0, 0, 0], [34, 17, 0], [102, 68, 17], [68, 102, 136], [136, 85, 34], [34, 68, 102], [34, 51, 68], [68, 85, 85], [68, 85, 102], [68, 68, 85], [221, 204, 0]];
 export const FIELD_INKS = [[0, 0, 0], [34, 17, 0], [51, 34, 17], [68, 51, 34], [102, 85, 68], [153, 136, 119], [204, 187, 170], [238, 221, 204], [34, 51, 68], [68, 85, 102], [102, 119, 136], [136, 153, 170], [187, 204, 221], [255, 238, 187], [238, 204, 119], [34, 51, 17], [68, 85, 34], [102, 119, 68], [136, 153, 68], [170, 170, 102], [102, 68, 17], [136, 85, 34], [153, 102, 68], [204, 136, 102], [119, 119, 119], [68, 68, 68]];
+// The night courtyard: stone greys, torch flame, leather and skin.
+export const COURT_INKS = [[0, 0, 0], [17, 17, 17], [34, 34, 34], [51, 51, 51], [68, 68, 68], [85, 85, 85], [102, 102, 102], [153, 153, 153], [204, 204, 204], [0, 34, 85], [0, 34, 102], [51, 17, 0], [85, 34, 17], [102, 51, 34], [136, 68, 51], [153, 85, 68], [153, 102, 85], [204, 119, 85], [238, 187, 153], [238, 17, 0], [136, 17, 0], [238, 85, 0], [238, 153, 51], [255, 221, 68], [255, 255, 187], [68, 68, 34]];
+// The tournament field at Ashby.
+export const LISTS_INKS = [[68, 187, 255], [136, 170, 102], [102, 119, 68], [136, 221, 255], [255, 255, 255], [170, 153, 136], [204, 187, 170], [68, 85, 0], [221, 204, 187], [51, 34, 17], [153, 102, 68], [221, 153, 102], [102, 85, 68], [136, 187, 204], [255, 187, 136], [136, 119, 102], [0, 136, 221], [187, 119, 0], [255, 255, 0], [51, 85, 153], [238, 68, 34], [221, 204, 0], [187, 34, 34], [17, 0, 0], [255, 102, 51], [255, 153, 102], [0, 0, 0], [68, 68, 68], [119, 119, 119]];
 const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 
 export class AmigaInks {
@@ -172,7 +176,7 @@ export function dyeCloth(img, hex) {
   if (dyed.has(key)) return dyed.get(key);
   const cv = document.createElement('canvas');
   cv.width = img.naturalWidth; cv.height = img.naturalHeight;
-  const c = cv.getContext('2d', { willReadFrequently: true });
+  const c = cv.getContext('2d');
   c.drawImage(img, 0, 0);
   const data = c.getImageData(0, 0, cv.width, cv.height), d = data.data;
   const [tr, tg, tb] = hexRgb(hex);
@@ -182,13 +186,13 @@ export function dyeCloth(img, hex) {
     const r = d[i], gr = d[i + 1], b = d[i + 2];
     const mx = Math.max(r, gr, b), mn = Math.min(r, gr, b);
     const sat = mx ? (mx - mn) / mx : 0;
-    if (b < mx || b - r < 12) continue;
-    const mix = clamp((sat - 0.16) / 0.16, 0, 1);
+    if (b < mx || b - r < 18) continue;
+    const mix = clamp((sat - 0.2) / 0.16, 0, 1);
     if (!mix) continue;
-    const k = Math.min(1.5, (r * 0.3 + gr * 0.59 + b * 0.11 + 14) / tl);
-    d[i] = lerp(r, Math.min(255, tr * k), mix);
-    d[i + 1] = lerp(gr, Math.min(255, tg * k), mix);
-    d[i + 2] = lerp(b, Math.min(255, tb * k), mix);
+    const l = r * 0.3 + gr * 0.59 + b * 0.11, k = Math.min(1.35, (l + 10) / tl * 0.84), grey = l * 0.1; // a little grey keeps it wool, not paint
+    d[i] = lerp(r, Math.min(255, tr * k * 0.9 + grey), mix);
+    d[i + 1] = lerp(gr, Math.min(255, tg * k * 0.9 + grey), mix);
+    d[i + 2] = lerp(b, Math.min(255, tb * k * 0.9 + grey), mix);
   }
   c.putImageData(data, 0, 0);
   dyed.set(key, cv);

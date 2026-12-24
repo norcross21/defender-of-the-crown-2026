@@ -176,12 +176,45 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   position: absolute; top: 20px; right: 20px; width: 236px; padding: 10px 12px;
   background: rgba(250, 238, 208, 0.95); color: var(--ink);
   border: 1px solid #8a6a3c; border-top: 4px solid #8a6a3c; border-radius: 3px;
-  box-shadow: 0 6px 20px rgba(40, 22, 6, 0.35); pointer-events: none;
+  box-shadow: 0 6px 20px rgba(40, 22, 6, 0.35);
 }
+@media (min-width: 761px) { .shire-card.aside { right: auto; left: 16px; } }
 .shire-card[hidden], .map-prompt[hidden], .meter[hidden], .hud-cell [hidden] { display: none; }
 .shire-card b { display: block; font-size: 17px; color: #3d1d0c; }
 .shire-card span { display: block; margin-top: 3px; font: 12px/1.4 system-ui, sans-serif; }
 .shire-card .lady { color: #a01f43; font-weight: 700; }
+.verdict { font-weight: 700; }
+.shire-card .verdict { margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(90, 58, 28, 0.25); font-weight: 700; }
+.verdict.good { color: #14572b; } .verdict.even { color: #6b5312; } .verdict.poor { color: #a34a10; } .verdict.bad { color: #a3201c; } .verdict.far { color: #6e5a44; }
+.shire-card .hint { color: #7a4220; font-style: italic; }
+.card-orders { display: flex; flex-wrap: wrap; gap: 6px; }
+.card-orders button { flex: 1 1 44%; margin-top: 8px; padding: 9px 8px; }
+.month-report {
+  position: absolute; left: 20px; bottom: 20px; z-index: 2; width: min(330px, calc(100% - 40px)); padding: 10px 34px 11px 14px;
+  background: rgba(24, 15, 9, 0.93); border: 1px solid var(--gold); border-radius: 4px; color: #ffeec4;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.45); animation: reportIn 0.35s ease-out;
+}
+.month-report b { display: block; font-size: 15px; color: #f5cb66; }
+.month-report span { display: block; margin-top: 4px; font: 12.5px/1.4 system-ui, sans-serif; }
+.month-report .modal-close { color: #f5cb66; }
+@keyframes reportIn { from { opacity: 0; transform: translateY(10px); } }
+.goal { margin: 0 0 9px; font: 11.5px/1.4 system-ui, sans-serif; color: #4a2912; }
+.goal-row { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.goal-row b { font-size: 12px; }
+.goal-bar { flex: 1; height: 9px; border-radius: 5px; background: rgba(58, 35, 16, 0.22); overflow: hidden; }
+.goal-bar i { display: block; height: 100%; background: linear-gradient(90deg, #b8872c, #f0c95c); }
+.goal-pips { margin-left: 8px; font-style: normal; }
+.goal-pips i { font-style: normal; font-size: 16px; opacity: 0.35; }
+.goal-pips i.won { opacity: 1; color: #a3201c; }
+.orders-grid small, .action-controls button small { display: block; margin-top: 2px; font: 500 10px/1.2 system-ui, sans-serif; letter-spacing: 0; text-transform: none; opacity: 0.85; }
+button.counsel {
+  display: block; width: 100%; margin: 0 0 4px; padding: 8px 11px; text-align: left; text-transform: none; letter-spacing: 0;
+  font: 600 13px/1.35 Georgia, serif; color: #3a1a08; background: rgba(255, 247, 222, 0.85); border: 1px solid #b8872c; border-left: 4px solid #b8872c; box-shadow: none;
+}
+.counsel small { display: block; font: 800 9.5px/1.5 system-ui, sans-serif; text-transform: uppercase; letter-spacing: 0.1em; color: #8a4d1e; }
+.shop-row small { color: #6e4a25; font-weight: 600; letter-spacing: 0; text-transform: none; }
+.diff-note { margin: 8px 0 0; color: #f7e3b4; font-size: 14px; text-shadow: 0 1px 6px #000; }
+.stat-line i { font-size: 9.5px; opacity: 0.7; }
 .map-prompt {
   position: absolute; left: 50%; top: 18px; transform: translateX(-50%); z-index: 3;
   display: flex; align-items: center; gap: 12px; width: max-content; max-width: calc(100% - 36px);
@@ -409,6 +442,29 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 /* A panel that replaces another (buying, moving men) should not fade in again */
 .swapped .modal-card { animation: none; }
 
+/* The name of the scene, over its opening moments */
+.scene-card {
+  position: absolute; left: 50%; top: 34%; z-index: 3; width: 92%; text-align: center; pointer-events: none;
+  transform: translate(-50%, -50%); color: #fff0c9; text-shadow: 0 2px 5px #000, 0 0 34px rgba(0, 0, 0, 0.9);
+  animation: sceneCard 2.3s ease both;
+}
+.scene-card small { display: block; margin-bottom: 4px; font-size: clamp(13px, 1.7vw, 19px); font-style: italic; color: #f0dcae; }
+.scene-card b { display: block; font-size: clamp(27px, 5.2vw, 60px); line-height: 1.05; letter-spacing: 0.02em; }
+@keyframes sceneCard { 0% { opacity: 0; letter-spacing: -0.01em; } 16%, 62% { opacity: 1; } 100% { opacity: 0; letter-spacing: 0.03em; visibility: hidden; } }
+
+/* Something worth pressing now */
+.action-controls button.call { animation: callOut 0.9s ease-in-out infinite alternate; }
+@keyframes callOut { to { box-shadow: 0 0 20px 3px rgba(255, 190, 90, 0.75); filter: brightness(1.35); } }
+
+/* The paintings breathe: a slow push in behind the words */
+.hero-screen:not(.pixel)::after, .modal-backdrop.has-scene:not(.pixel)::after {
+  content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background: var(--art) center / cover; background-position: inherit;
+  animation: pushIn 26s ease-out both; transform-origin: 62% 42%;
+}
+.hero-screen, .modal-backdrop.has-scene { overflow-x: hidden; }
+@keyframes pushIn { to { transform: scale(1.09); } }
+
 /* Story panels sit beside their painting instead of on top of it */
 @media (min-width: 901px), (orientation: landscape) {
   .modal-backdrop.has-scene { justify-content: flex-end; padding: 26px clamp(20px, 4vw, 60px); }
@@ -429,8 +485,13 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   .title-screen .hero-inner { width: min(560px, 100%); margin: auto 0 0; }
   .select-screen { justify-content: flex-start; padding: 14px 10px; }
   .map-frame { bottom: 62px; }
-  .shire-card { top: auto !important; bottom: 0; left: 0; right: 0; width: auto; height: 62px; padding: 7px 12px; overflow: hidden; border-width: 4px 0 0; border-radius: 0; box-shadow: none; }
+  .shire-card { top: auto !important; bottom: 0; left: 0; right: 0; width: auto; min-height: 62px; max-height: 80%; overflow-y: auto; padding: 7px 12px; border-width: 4px 0 0; border-radius: 0; box-shadow: none; }
   .shire-card b, .shire-card span { display: inline; margin-right: 8px; }
+  .shire-card .verdict { display: block; margin-top: 3px; padding-top: 3px; }
+  .card-orders button { flex: 1 1 30%; margin-top: 6px; min-height: 40px; }
+  .month-report { left: 8px; right: 8px; bottom: auto; top: 8px; width: auto; }
+  .orders-grid .wide { position: sticky; bottom: -10px; z-index: 1; }
+  .chronicle { flex: none; }
   .map-prompt { top: 8px; font-size: 13px; }
   .hud-cell b { font-size: 14px; }
   .hud-cell span { font-size: 11.5px; }
@@ -444,6 +505,7 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   .sidebar { width: 100%; height: 44%; border-left: none; border-top: 3px solid #6c4720; padding: 10px 12px; }
   .top-meta { display: none; }
 }
+@media (max-width: 520px) { .shop-row:has(.qty button:nth-child(4)) { flex-direction: column; align-items: stretch; } .shop-row .qty button { flex: 1; } }
 @media (max-width: 680px) {
   .quick-grid, .title-screen.pixel .quick-grid { grid-template-columns: repeat(2, 1fr); }
   .title-screen .title-emblem { font-size: 32px; margin-bottom: 8px; }
@@ -481,6 +543,8 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   .shire-card { top: 10px; right: 10px; width: 168px; padding: 6px 9px; }
   .shire-card b { font-size: 14px; }
   .shire-card span { font-size: 11px; margin-top: 1px; }
+  .action-controls button small { display: none; }
+  .month-report { left: 10px; bottom: 10px; max-height: 60%; overflow-y: auto; }
   .title-screen { padding: 10px 20px; }
   .title-screen .hero-inner { width: min(440px, 56vw); }
   .title-screen .title-box { padding: 14px 20px; }
@@ -497,7 +561,10 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   .modal-backdrop, .modal-backdrop.has-scene { padding: 10px 16px; }
   .modal-card { max-height: 100%; padding: 12px 18px; }
 }
-@media (prefers-reduced-motion: reduce) { .hero-inner, .modal-card { animation: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .hero-inner, .modal-card, .action-controls button.call { animation: none; }
+  .hero-screen::after, .modal-backdrop.has-scene::after { animation: none !important; }
+}
 @media (hover: none), (max-width: 680px) { .key { display: none; } }
 @media (max-width: 1000px) { .top-meta { display: none; } }
 /* Fingers need a bigger target than a mouse does. */

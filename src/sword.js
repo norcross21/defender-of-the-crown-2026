@@ -1,31 +1,17 @@
 import { sound } from './audio.js';
-import { W, H, SceneView, loadImage, ready, drawBackdrop, softShadow, vignette, heroKey } from './stage.js';
+import { W, H, clamp, SceneView, loadImage, drawBackdrop, softShadow, vignette, heroKey, puff, dyeCloth, AmigaInks, COURT_INKS } from './stage.js';
+import { Cine, Debris, redEdge } from './cine.js';
+import { DUEL, drawFrame } from './figures.js';
 
-// Night raid swordfight. Each fighter is a jointed cut-out (legs, body, forearm, sword) made from the
-// game's own paintings, so blows are thrown by the arm that holds the sword.
-const DEG = Math.PI / 180;
-const REACH = 0.32;
-
-// Sprites were cut on a 0.6 scale from a figure whose feet meet at (250, 1258).
-const at = (x, y) => [(x - 250) * 0.6, (y - 1258) * 0.6];
-const RIG = {
-  height: 743,
-  torso: at(40, 20), legBack: at(40, 760), legFront: at(240, 760), forearm: at(330, 455),
-  hipBack: at(200, 800), hipFront: at(300, 800), waist: at(250, 830), elbow: at(455, 505),
-  wrist: at(374, 590), swordGrip: [78, 102]
-};
-const ARM_LEN = Math.hypot(RIG.wrist[0] - RIG.elbow[0], RIG.wrist[1] - RIG.elbow[1]);
-const ARM_REST = Math.atan2(RIG.wrist[1] - RIG.elbow[1], RIG.wrist[0] - RIG.elbow[0]);
-
-// arm / blade: angles from horizontal (negative = raised). lean: body. step: how far the legs are spread.
-const POSES = {
-  idle: { arm: 8, blade: -48, lean: 0, step: 5, push: 0 },
-  windup: { arm: -78, blade: -138, lean: -7, step: 9, push: -14 },
-  strike: { arm: -4, blade: 10, lean: 11, step: 21, push: 46 },
-  parry: { arm: -34, blade: -104, lean: -3, step: 9, push: -6 },
-  stunned: { arm: 72, blade: 62, lean: -12, step: 13, push: -20 },
-  hurt: { arm: 40, blade: -8, lean: -10, step: 12, push: -18 }
-};
+// Night raid swordfight. Two men, side on, each painted in twelve fighting positions.
+// Cuts come high or low. A man can only guard one side at a time, and you can see which:
+// blade up guards high, blade down guards low. Cut where his sword is not.
+const REACH = 0.37;       // how far a lunge carries, as a share of the picture
+const NEAR = 0.28;        // closer than this they would be standing on each other
+const STAND = 0.33;       // where a guard likes to fight from
+const FLOOR = H * 0.955;
+const BODY = 491;         // a man's height on the painted sheets
+const other = line => (line === 'high' ? 'low' : 'high');
 
 export class SwordGame {
   constructor(canvas, opts) {
@@ -39,49 +25,51 @@ export class SwordGame {
     this.artMode = opts.artMode || 'hd';
     this.onComplete = opts.onComplete;
 
-    const sprite = n => loadImage(`/art/hd/sprites/${n}.png`);
     this.bgHd = loadImage('/art/hd/courtyard.jpg');
     this.bgAmiga = loadImage('/art/amiga/sword2.png');
-    this.bodies = { hero: sprite(`duel_${heroKey(opts.playerLord)}`), guard: sprite('duel_guard'), captain: sprite('duel_captain') };
-    this.parts = { legBack: sprite('duel_leg_back'), legFront: sprite('duel_leg_front'), forearm: sprite('duel_forearm'), sword: sprite('duel_sword') };
-    this.heroAmiga = loadImage('/art/amiga/sprites/sword_hero_amiga.png');
-    this.guardAmiga = loadImage('/art/amiga/sprites/sword_guard_amiga.png');
+    const sheet = n => loadImage(`/art/hd/sprites/fig_${n}.webp`);
+    this.heroKey = heroKey(opts.playerLord);
+    this.sheets = { hero: sheet(this.heroKey), guard: sheet('guard'), captain: sheet('captain') };
+    this.inks = new AmigaInks(COURT_INKS, [this.playerLord.color || '#2b5ca8', this.targetLord.color || '#9c2424'], 1.25);
 
     this.t = 0;
-    this.shake = 0;
+    this.cine = new Cine();
+    this.debris = new Debris();
+    this.want = null;       // an order given a moment too soon, kept until he can obey it
+    this.beat = 0;
     this.hitStop = 0;
     this.guardsTotal = this.robinHelp ? 2 : 3;
     this.guardNum = 1;
     this.finished = false;
     this.finishTimer = 0;
     this.outcome = null;
-    this.sparks = [];
     this.embers = Array.from({ length: 12 }, () => ({ u: Math.random(), ph: Math.random() * 6.28 }));
     this.banner = this.robinHelp
-      ? 'Robin’s men draw off the outer watch. Cut your way through to the inner door!'
-      : 'You are over the wall. Close in, parry when he raises his sword, then strike.';
+      ? 'Robin’s men draw off the outer watch. Cut where the guard’s sword is not!'
+      : 'You are over the wall. Cut where his sword is not, and parry when he draws back!';
 
     const pSkill = this.playerLord.swordplay;
     this.player = {
-      x: 0.29, hp: 100 + pSkill * 4, maxHp: 100 + pSkill * 4,
-      state: 'idle', timer: 0, cd: 0, hitDone: false, hurt: 0, walking: 0,
-      pose: { ...POSES.idle }, fall: 0
+      ...this._man(0.25), hp: 100 + pSkill * 4, maxHp: 100 + pSkill * 4, cd: 0, line: 'low'
     };
     this._spawnGuard();
 
     this.keys = {};
     this._onKeyDown = e => {
       this.keys[e.code] = true;
-      if (e.repeat) { if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault(); return; } // no holding a key to block for ever
-      if (e.code === 'Space' || e.code === 'KeyJ') { e.preventDefault(); this.doStrike(); }
-      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'KeyS' || e.code === 'KeyK') { e.preventDefault(); this.doParry(); }
+      if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+      if (e.repeat) return; // no holding a key to block for ever
+      if (e.code === 'ArrowUp' || e.code === 'KeyW' || e.code === 'KeyJ') this.doStrike('high');
+      if (e.code === 'ArrowDown' || e.code === 'KeyS' || e.code === 'KeyK') this.doStrike('low');
+      if (e.code === 'Space' || e.code.startsWith('Shift')) this.doParry();
       if (e.code === 'Escape') this.flee();
     };
     this._onKeyUp = e => { this.keys[e.code] = false; };
-    this._onContext = e => { e.preventDefault(); this.doParry(); };
+    this._onContext = e => { e.preventDefault(); };
+    // Touch or click him high to cut high, low to cut low. The right button parries.
     this._onDown = e => {
-      if (e.button === 2) this.doParry();
-      else this.doStrike();
+      if (e.button === 2) return this.doParry();
+      this.doStrike(this.view.toScene(e).y < this._height('high') + this._tall() * 0.17 ? 'high' : 'low');
     };
     window.addEventListener('keydown', this._onKeyDown);
     window.addEventListener('keyup', this._onKeyUp);
@@ -96,26 +84,37 @@ export class SwordGame {
     this.canvas.removeEventListener('pointerdown', this._onDown);
   }
 
+  _man(x) {
+    return {
+      x, state: 'idle', timer: 0, hitDone: false, hurt: 0, walking: 0, blocked: 0, line: 'high', fall: 0,
+      frame: 'guard', was: null, since: 1, push: 0, lean: 0, dip: 0, slash: null // how he is drawn; none of it decides anything
+    };
+  }
+
   _spawnGuard() {
     const isCaptain = this.guardNum === this.guardsTotal;
-    const baseHp = isCaptain ? 78 + this.targetLord.swordplay * 4 : 52 + this.targetLord.swordplay * 3;
+    const baseHp = isCaptain ? 112 + this.targetLord.swordplay * 5 : 76 + this.targetLord.swordplay * 4;
     this.enemy = {
-      x: 0.74, hp: baseHp, maxHp: baseHp,
+      ...this._man(this.guardNum > 1 ? 0.92 : 0.76), hp: baseHp, maxHp: baseHp,
       isCaptain,
       name: isCaptain ? `${this.targetLord.short}’s captain` : 'Castle guard',
-      state: 'idle', timer: 0, aiTimer: 0.72, hitDone: false, hurt: 0, stunned: 0, walking: 0, deadTimer: 0,
-      pose: { ...POSES.idle }, fall: 0
+      aiTimer: 0.9, stunned: 0, deadTimer: 0, lineTimer: 1.4, line: 'high', attack: 'high'
     };
     if (this.guardNum > 1) {
       this.banner = isCaptain
-        ? 'The captain bars the inner door. Watch for his raised blade!'
+        ? 'The captain bars the inner door. He shifts his guard faster!'
         : 'Another guard runs into the courtyard!';
       sound.playSwordClang(false);
     }
   }
 
-  doStrike() {
-    if (this.finished || this.player.state === 'strike' || this.player.cd > 0) return;
+  // Left to himself he follows a high cut with a low one.
+  doStrike(line) {
+    if (this.finished) return;
+    if (this.player.state === 'strike' || this.player.cd > 0) { this.want = { act: 'doStrike', line, left: 0.16 }; return; }
+    this.want = null;
+    this.player.last = this.player.line;
+    this.player.line = line || other(this.player.line);
     this.player.state = 'strike';
     this.player.timer = 0.34;
     this.player.cd = 0.42;
@@ -123,8 +122,11 @@ export class SwordGame {
     sound.playSwordSwing();
   }
 
+  // One parry stops either cut: he follows the other man's blade.
   doParry() {
-    if (this.finished || this.player.state === 'parry' || this.player.cd > 0.18) return;
+    if (this.finished || this.player.state === 'parry') return;
+    if (this.player.cd > 0.18) { this.want = { act: 'doParry', left: 0.12 }; return; }
+    this.want = null;
     this.player.state = 'parry';
     this.player.timer = 0.44;
     this.player.cd = 0.66;
@@ -144,25 +146,37 @@ export class SwordGame {
   // How the fight ends if the player walks away this instant. Changes nothing.
   ifLeft() { return this.outcome || { won: false, fled: true, captured: false }; }
 
-  _spawnSparks(x, y, col = '#ffdf78', n = 22) {
-    for (let i = 0; i < n; i++) {
-      const a = Math.random() * Math.PI * 2;
-      const sp = 95 + Math.random() * 320;
-      this.sparks.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 110, col, life: 0.32 + Math.random() * 0.28 });
-    }
+  // What the moment asks of you. The matching button lights up.
+  cue() {
+    const p = this.player, e = this.enemy;
+    if (this.finished || e.deadTimer > 0) return null;
+    if (e.state === 'windup' || (e.state === 'strike' && !e.hitDone)) return e.x - p.x < REACH + 0.03 ? 'parry' : null;
+    if (e.x - p.x > REACH + 0.1) return 'close';
+    return e.stunned > 0 ? 'strike' : other(e.line);
+  }
+
+  _tall() { return H * (this.artMode === 'amiga' ? 0.56 : 0.6); }
+  _height(line) { return FLOOR - this._tall() * (line === 'high' ? 0.72 : 0.42); }
+
+  _clash(x, y, n, bright = 1) {
+    this.debris.sparks(x, y, n, bright > 1 ? '#fff3b8' : '#ffdf90', bright);
+    this.debris.light(x, y, 260 * bright, '255, 224, 160', 0.16 + bright * 0.08);
+  }
+
+  _frame() {
+    const p = this.player, e = this.enemy, gap = (e.x - p.x) * W;
+    this.cine.look((p.x + e.x) / 2 * W + (e.fall ? 50 : 0), H * 0.64, clamp(900 / (gap + 380), 1.02, 1.24) + (this.finished ? 0.08 : 0), 2.6);
   }
 
   step(dt) {
+    dt = this.cine.time(dt);
     this.t += dt;
-    this.shake = Math.max(0, this.shake - dt * 3.5);
-    for (const s of this.sparks) {
-      s.x += s.vx * dt; s.y += s.vy * dt; s.vy += 640 * dt; s.life -= dt;
-    }
-    this.sparks = this.sparks.filter(s => s.life > 0);
+    this._frame();
+    this.debris.step(dt);
     if (this.hitStop > 0) { this.hitStop -= dt; return; }
 
-    this._animate(this.player, dt);
-    this._animate(this.enemy, dt);
+    this._animate(this.player, dt, 1);
+    this._animate(this.enemy, dt, -1);
 
     if (this.finished) {
       this.finishTimer -= dt;
@@ -177,6 +191,7 @@ export class SwordGame {
     p.cd = Math.max(0, p.cd - dt);
     p.hurt = Math.max(0, p.hurt - dt);
     e.hurt = Math.max(0, e.hurt - dt);
+    e.blocked = Math.max(0, e.blocked - dt);
     e.stunned = Math.max(0, e.stunned - dt);
 
     if (e.deadTimer > 0) {
@@ -196,70 +211,92 @@ export class SwordGame {
             ? 'The inner door bursts open and the captive lady is free!'
             : 'You reach the inner sanctum and seize the treasury!';
           this.outcome = { won: true, fled: false, captured: false };
+          this.cine.slow(0.6, 0.6, true);
           sound.playHorn([60, 64, 67, 72]);
         }
       }
       return;
     }
 
+    if (this.want && (this.want.left -= dt) <= 0) this.want = null;
+    if (this.want && (this.want.act === 'doParry' ? p.cd <= 0.18 : p.cd <= 0 && p.state !== 'strike')) this[this.want.act](this.want.line);
+    if (p.hp < p.maxHp * 0.3 && (this.beat -= dt) <= 0) { this.beat = 0.95; this.cine.pain = Math.max(this.cine.pain, 0.4); sound.playHeartbeat(); }
+
     const moveDir = (this.keys.ArrowRight || this.keys.KeyD ? 1 : 0) - (this.keys.ArrowLeft || this.keys.KeyA ? 1 : 0);
     if (p.state === 'idle' && moveDir) {
-      p.x = Math.max(0.15, Math.min(e.x - 0.23, p.x + moveDir * 0.34 * dt));
-      p.walking += dt * 9;
+      p.x = Math.max(0.13, Math.min(e.x - NEAR, p.x + moveDir * 0.34 * dt));
+      p.walking += dt * 9 * moveDir;
     } else {
       p.walking = 0;
     }
 
     if (p.timer > 0) {
       p.timer -= dt;
-      if (p.state === 'strike' && !p.hitDone && p.timer < 0.22 && p.timer > 0.08) {
-        const dist = e.x - p.x;
-        if (dist < REACH) {
-          p.hitDone = true;
-          const midX = ((p.x + e.x) * 0.5) * W, midY = H * 0.67;
-          // A guard who is ready turns a plain blow aside and answers it: parry the answer, then strike him while he reels.
-          const ready = e.stunned <= 0 && (e.state === 'parry' || (e.state === 'idle' && Math.random() < 0.34 + this.targetLord.swordplay * 0.03 + (e.isCaptain ? 0.12 : 0)));
-          if (ready) {
-            e.state = 'windup'; e.timer = e.isCaptain ? 0.44 : 0.54;
-            sound.playSwordClang(true);
-            this._spawnSparks(midX, midY, '#ffe896', 22);
-            this.shake = 0.45;
-            p.x = Math.max(0.15, p.x - 0.05);
-            this.banner = 'He turned your blow aside. Parry his counter to stagger him!';
-          } else {
-            const crit = e.stunned > 0 ? 1.65 : 1.0;
-            const dmg = Math.round((15 + this.playerLord.swordplay * 2.1) * crit);
-            e.hp = Math.max(0, e.hp - dmg);
-            e.hurt = 0.32;
-            if (e.state !== 'windup' && e.state !== 'strike') e.x = Math.min(0.85, e.x + 0.045); // a man mid-swing stands his ground
-            this.hitStop = 0.06;
-            this.shake = crit > 1 ? 0.82 : 0.48;
-            sound.playSwordClang(false);
-            sound.playHitFlesh();
-            this._spawnSparks(e.x * W - 26, H * 0.65, crit > 1 ? '#ffd859' : '#ff9454', crit > 1 ? 28 : 18);
-            if (crit > 1) this.banner = `Riposte! ${dmg} damage.`;
-          }
-        }
-      }
+      // He steps into the blow, so a swing from just out of reach still lands.
+      if (p.state === 'strike' && p.timer > 0.18 && e.x - p.x > STAND - 0.01 && e.x - p.x < REACH + 0.1) p.x += 0.52 * dt;
+      if (p.state === 'strike' && !p.hitDone && p.timer < 0.22 && p.timer > 0.08 && e.x - p.x < REACH) this._landCut();
       if (p.timer <= 0) p.state = 'idle';
     }
 
     if (e.hp <= 0) {
       e.state = 'dead';
-      e.deadTimer = 1.15;
+      e.deadTimer = this.guardNum < this.guardsTotal ? 1.3 : 1.7;
       sound.playHitFlesh();
       this.banner = this.guardNum < this.guardsTotal
         ? `${e.isCaptain ? 'The captain' : 'The guard'} falls. Another is coming!`
         : 'The last man falls. The way is open!';
       return;
     }
+    this._guardActs(dt);
+  }
 
-    const dist = e.x - p.x;
+  // Your blade arrives.
+  _landCut() {
+    const p = this.player, e = this.enemy, y = this._height(p.line);
+    p.hitDone = true;
+    // His sword is there already: he turns the cut aside and answers it. Parry the answer, then strike him while he reels.
+    if (e.stunned <= 0 && e.state === 'idle' && e.line === p.line) {
+      e.state = 'windup'; e.blocked = 0.16; e.attack = Math.random() < 0.5 ? 'high' : 'low';
+      e.timer = e.blocked + (e.isCaptain ? 0.44 : 0.54);
+      sound.playSwordClang(true);
+      this._clash(e.x * W - this._tall() * 0.2, y, 26);
+      this.cine.jolt(0.5);
+      p.x = Math.max(0.13, p.x - 0.04);
+      p.state = 'idle'; p.timer = 0; p.cd = 0.6; this.want = null; // his arm is jarred: time to parry, not to swing again
+      this.banner = `His sword was ${p.line === 'high' ? 'up' : 'down'}. Parry his answer, then cut ${other(p.line)}!`;
+      return;
+    }
+    const crit = e.stunned > 0 ? 1.65 : 1.0;
+    const dmg = Math.round((15 + this.playerLord.swordplay * 2.1) * crit);
+    e.hp = Math.max(0, e.hp - dmg);
+    e.hurt = 0.34;
+    e.aiTimer = Math.min(e.aiTimer, 0.42); // stung, he comes back at you
+    if (e.state === 'idle') { e.x = Math.min(0.86, e.x + 0.05); if (Math.random() < 0.8) this._setGuard(this._expected(p)); } // a man mid-swing stands his ground
+    const last = e.hp <= 0 && this.guardNum === this.guardsTotal;
+    this.hitStop = crit > 1 ? 0.1 : 0.06;
+    this.cine.jolt(crit > 1 || last ? 0.95 : 0.55);
+    if (last) this.cine.slow(0.25, 1.5, true);
+    else if (e.hp <= 0) this.cine.slow(0.4, 0.55);
+    sound.playSwordClang(false);
+    sound.playHitFlesh();
+    if (crit > 1 || e.hp <= 0) sound.playThud(0.9);
+    this.debris.sparks(e.x * W - 26, y, crit > 1 ? 16 : 8, '#ffb46a', 0.8);
+    this.debris.blood(e.x * W - 18, y, 1, crit > 1 || e.hp <= 0 ? 30 : 14, FLOOR);
+    if (crit > 1) this.banner = `Riposte! ${dmg} damage.`;
+    else if (e.hp > 0) this.banner = p.line === 'high' ? 'A high cut gets over his guard!' : 'A low cut gets under his guard!';
+  }
+
+  // He learns your habit: repeat yourself, or swing high and low by turns, and his sword is waiting.
+  _expected(p) { return p.last === p.line ? p.line : other(p.line); }
+
+  _setGuard(line) { this.enemy.line = line; this.enemy.lineTimer = (this.enemy.isCaptain ? 0.8 : 1.15) + Math.random() * 0.9; }
+
+  _guardActs(dt) {
+    const p = this.player, e = this.enemy, dist = e.x - p.x;
     e.walking = 0;
     if (e.stunned <= 0 && e.state === 'stunned') e.state = 'idle';
-    if (e.stunned > 0) {
-      e.state = 'stunned';
-    } else if (e.timer > 0) {
+    if (e.stunned > 0) { e.state = 'stunned'; return; }
+    if (e.timer > 0) {
       e.timer -= dt;
       if (e.state === 'windup' && e.timer <= 0) {
         e.state = 'strike';
@@ -268,139 +305,175 @@ export class SwordGame {
         sound.playSwordSwing();
       } else if (e.state === 'strike' && !e.hitDone && e.timer < 0.19) {
         e.hitDone = true;
-        if (dist < REACH) {
-          const midX = ((p.x + e.x) * 0.5) * W, midY = H * 0.67;
-          if (p.state === 'parry') {
-            sound.playSwordClang(true);
-            this._spawnSparks(midX, midY, '#fff09c', 32);
-            this.hitStop = 0.085;
-            this.shake = 0.58;
-            p.cd = 0.1;
-            e.stunned = 1.25;
-            e.state = 'stunned';
-            e.timer = 0;
-            this.banner = 'Parried! He is off balance: strike now!';
-          } else {
-            const open = p.state === 'strike' ? 1.4 : 1; // caught swinging
-            const dmg = Math.round((11 + this.targetLord.swordplay * 1.15 + (e.isCaptain ? 4 : 0)) * open);
-            p.hp = Math.max(0, p.hp - dmg);
-            p.hurt = 0.34;
-            p.x = Math.max(0.15, p.x - 0.04);
-            this.shake = 0.72;
-            sound.playHitFlesh();
-            this._spawnSparks(p.x * W + 26, H * 0.66, '#ff684b', 18);
-            if (p.hp <= 0) {
-              p.state = 'dead';
-              this.finished = true;
-              this.finishTimer = 2.1;
-              this.banner = 'You fight to the last of your strength, but you are captured.';
-              this.outcome = { won: false, fled: false, captured: true };
-              sound.playHorn([57, 53, 50]);
-            }
-          }
-        }
+        if (dist < REACH) this._takeCut();
       } else if (e.timer <= 0) {
         e.state = 'idle';
+        this._setGuard(Math.random() < 0.7 ? this._expected(p) : other(this._expected(p)));
       }
-    } else {
-      e.aiTimer -= dt;
-      if (dist > 0.28) {
-        e.x = Math.max(p.x + 0.23, e.x - (e.isCaptain ? 0.24 : 0.19) * dt);
-        e.walking = this.t * 9;
-      } else if (e.aiTimer <= 0) {
-        if (Math.random() < 0.24) {
-          e.state = 'parry';
-          e.timer = 0.62;
-          e.aiTimer = 0.55;
-        } else {
-          e.state = 'windup';
-          e.timer = e.isCaptain ? 0.44 : 0.54;
-          e.aiTimer = 0.85 + Math.random() * 0.45;
-        }
-      }
+      return;
+    }
+    if ((e.lineTimer -= dt) <= 0) this._setGuard(other(e.line));
+    e.aiTimer -= dt;
+    if (dist > STAND) {
+      e.x = Math.max(p.x + NEAR, e.x - (e.isCaptain ? 0.27 : dist > 0.5 ? 0.32 : 0.21) * dt);
+      e.walking = this.t * 9;
+    } else if (e.aiTimer <= 0) {
+      e.state = 'windup';
+      e.attack = Math.random() < 0.5 ? 'high' : 'low';
+      e.timer = e.isCaptain ? 0.44 : 0.54;
+      e.aiTimer = 0.95 + Math.random() * 0.65;
     }
   }
 
-  _animate(f, dt) {
-    const dead = f.hp <= 0;
-    if (dead) { f.fall = Math.min(1, f.fall + dt * 2.1); return; }
-    const key = f.state === 'strike' || f.state === 'windup' || f.state === 'parry' || f.state === 'stunned' ? f.state : f.hurt > 0.1 ? 'hurt' : 'idle';
-    const want = POSES[key];
-    const rate = Math.min(1, dt * (key === 'strike' ? 26 : key === 'windup' ? 13 : 15));
-    for (const k in want) f.pose[k] += (want[k] - f.pose[k]) * rate;
+  // His blade arrives.
+  _takeCut() {
+    const p = this.player, e = this.enemy, y = this._height(e.attack);
+    if (p.state === 'parry') {
+      sound.playSwordClang(true);
+      this._clash(p.x * W + this._tall() * 0.2, y, 46, 1.6);
+      this.hitStop = 0.085;
+      this.cine.jolt(0.7);
+      this.cine.slow(0.45, 0.4); // the opening you made, long enough to see
+      p.cd = 0.1;
+      e.stunned = 1.25;
+      e.state = 'stunned';
+      e.timer = 0;
+      this.banner = 'Parried! He is off balance: strike now!';
+      return;
+    }
+    const open = p.state === 'strike' ? 1.4 : 1; // caught swinging
+    const dmg = Math.round((11 + this.targetLord.swordplay * 1.15 + (e.isCaptain ? 4 : 0)) * open);
+    p.hp = Math.max(0, p.hp - dmg);
+    p.hurt = 0.34;
+    p.x = Math.max(0.13, p.x - 0.04);
+    this.cine.jolt(0.85); this.cine.pain = 0.5;
+    sound.playHitFlesh(); sound.playThud(0.8);
+    this.debris.blood(p.x * W + 18, y, -1, 16, FLOOR);
+    this.banner = open > 1 ? 'He caught you mid-swing. Parry when he draws back his sword!' : 'You are cut! Parry when he draws back his sword.';
+    if (p.hp <= 0) {
+      this.cine.slow(0.3, 1.2, true); this.cine.pain = 0.9;
+      p.state = 'dead';
+      this.finished = true;
+      this.finishTimer = 2.4;
+      this.banner = 'You fight to the last of your strength, but you are captured.';
+      this.outcome = { won: false, fled: false, captured: true };
+      sound.playHorn([57, 53, 50]);
+    }
   }
 
-  _drawFighter(g, body, f, x, floorY, height, isEnemy) {
-    const P = this.parts;
-    if (![body, P.legBack, P.legFront, P.forearm, P.sword].every(ready)) return;
-    const k = height / RIG.height, dir = isEnemy ? -1 : 1, pose = f.pose;
-    const fall = f.fall * f.fall * (3 - 2 * f.fall);
-    const walking = f.walking > 0, stride = walking ? Math.sin(f.walking) : 0;
-    const idle = Math.sin(this.t * 2.6 + (isEnemy ? 2.2 : 0));
-    const cx = x + dir * pose.push * (1 - fall);
+  // ---- How they move
 
-    softShadow(g, cx - dir * fall * height * 0.42, floorY - 2, height * (0.27 + fall * 0.22), height * 0.05, 0.75, '3, 3, 6');
-    g.save();
-    g.translate(cx, floorY);
-    g.scale(dir * k, k);
-    // Struck down: he topples backwards from the heels.
-    if (fall) { g.globalAlpha = f === this.enemy && this.guardNum < this.guardsTotal ? Math.min(1, f.deadTimer * 3) : 1; g.translate(0, -fall * 34); g.rotate(-fall * 84 * DEG); }
+  // Which painting shows him now.
+  _poseOf(f) {
+    const foe = f === this.player ? this.enemy : this.player, Line = l => (l === 'high' ? 'High' : 'Low');
+    if (f.hp <= 0) return f.fall < 0.3 ? 'hurt' : f.fall < 0.72 ? 'kneel' : 'dead';
+    if (f.state === 'stunned') return f.hurt > 0.12 ? 'hurt' : 'stagger';
+    if (f.blocked > 0) return `parry${Line(f.line)}`;
+    if (f.state === 'windup') return `wind${Line(f.attack)}`;
+    if (f.state === 'strike') {
+      const line = Line(f === this.player ? f.line : f.attack), swing = f === this.player ? 0.235 : 1;
+      return f.timer > swing ? `wind${line}` : `cut${line}`;
+    }
+    if (f.state === 'parry') return `parry${Line(foe.state === 'windup' || foe.state === 'strike' ? foe.attack : 'high')}`;
+    if (f.hurt > 0.1) return 'hurt';
+    if (f.walking) return Math.sin(f.walking) > 0 ? 'step' : 'guard';
+    return f !== this.player && f.line === 'low' ? 'parryLow' : 'guard';
+  }
 
-    const bob = walking ? Math.abs(Math.cos(f.walking)) * 7 : 0;
-    const spread = pose.step + (walking ? stride * 15 : 0);
-    const part = (img, origin) => g.drawImage(img, origin[0], origin[1]);
-    const turned = (pivot, angle, draw) => { g.save(); g.translate(...pivot); g.rotate(angle); g.translate(-pivot[0], -pivot[1]); draw(); g.restore(); };
+  _animate(f, dt) {
+    if (f.hp <= 0) f.fall = Math.min(1, f.fall + dt * 1.25);
+    const pose = this._poseOf(f);
+    f.since += dt;
+    if (pose !== f.frame) {
+      f.was = f.frame; f.frame = pose; f.since = 0;
+      if (pose.startsWith('cut')) f.slash = { t: 0, line: pose === 'cutHigh' ? 'high' : 'low' };
+      if (pose === 'kneel') { f.dip = 14; sound.playThud(0.5); }
+      if (pose === 'dead') { f.dip = 10; sound.playThud(0.7); if (this.artMode !== 'amiga') this.debris.dirt(f.x * W, FLOOR, 8, 0.4, ['#6d7178', '#50545c', '#3c4048']); }
+      if (pose.startsWith('cut') || pose.startsWith('parry')) f.dip = 9; // weight comes down on the front foot
+    }
+    if (f.slash && (f.slash.t += dt) > 0.2) f.slash = null;
+    const [push, lean] = pose.startsWith('wind') ? [-20, -3.5] : pose.startsWith('cut') ? [30, 3] : pose.startsWith('parry') ? [-7, -1.5] : pose === 'stagger' ? [-34, -4] : pose === 'hurt' ? [-24, -3] : [0, 0];
+    const k = Math.min(1, dt * (pose.startsWith('cut') ? 30 : 14));
+    f.push += (push - f.push) * k; f.lean += (lean - f.lean) * k;
+    f.dip *= Math.exp(-dt * 12);
+  }
 
-    const drop = Math.abs(spread) * 0.55;
-    g.translate(0, drop - bob);
-    turned(RIG.hipBack, spread * 0.62 * DEG, () => part(P.legBack, RIG.legBack));
-    turned(RIG.hipFront, -spread * 0.8 * DEG, () => part(P.legFront, RIG.legFront));
+  _drawMan(g, f, amiga) {
+    const enemy = f === this.enemy, dir = enemy ? -1 : 1, kind = enemy ? (f.isCaptain ? 'captain' : 'guard') : 'hero';
+    const img = dyeCloth(this.sheets[kind], (enemy ? this.targetLord : this.playerLord).color || '#2b5ca8');
+    if (!img) return;
+    const set = DUEL[enemy ? kind : this.heroKey] || DUEL.wilfred;
+    const s = this._tall() / BODY, down = f.frame === 'kneel' || f.frame === 'dead';
+    const breath = Math.sin(this.t * 2.7 + (enemy ? 2.2 : 0)), still = f.frame === 'guard' || f.frame === 'parryLow';
+    const reel = f.frame === 'stagger' ? Math.sin(this.t * 9) * 2.4 : 0;
+    const x = f.x * W + dir * (f.push * (down ? 0 : 1) + (still ? breath * 3 : 0));
+    const fade = enemy && f.hp <= 0 && this.guardNum < this.guardsTotal ? clamp(f.deadTimer * 3.4, 0, 1) : 1;
 
-    turned(RIG.waist, (pose.lean + idle * 0.5) * DEG, () => {
-      part(body, RIG.torso);
-      const arm = (pose.arm + idle * 2) * DEG, blade = (pose.blade + idle * 1.5) * DEG;
-      const hand = [RIG.elbow[0] + Math.cos(arm) * ARM_LEN, RIG.elbow[1] + Math.sin(arm) * ARM_LEN];
+    softShadow(g, x + (f.frame === 'dead' ? 0 : dir * 6), FLOOR - 3, this._tall() * (f.frame === 'dead' ? 0.62 : 0.46), this._tall() * 0.055, 0.8 * fade, '3, 3, 6');
+    const put = (pose, dx, alpha) => {
       g.save();
-      g.translate(...hand); g.rotate(blade);
-      if (f.state === 'strike' && f.timer > 0.1) {
-        // Blurred steel behind the edge of a moving blade.
-        g.save();
-        g.globalCompositeOperation = 'lighter';
-        const s = g.createLinearGradient(0, -190, 0, 10);
-        s.addColorStop(0, 'rgba(210, 222, 240, 0)'); s.addColorStop(1, 'rgba(226, 232, 244, 0.30)');
-        g.fillStyle = s;
-        g.beginPath(); g.moveTo(90, 0); g.arc(0, 0, 410, -0.02, -0.62, true); g.closePath(); g.fill();
-        g.restore();
-      }
-      g.drawImage(P.sword, -RIG.swordGrip[0], -RIG.swordGrip[1]);
-      if (isEnemy && f.state === 'windup') {
-        // The tell: torchlight catches the raised blade.
-        const r = 46 + Math.sin(this.t * 34) * 8;
-        g.globalCompositeOperation = 'lighter';
-        const s = g.createRadialGradient(330, 0, 0, 330, 0, r);
-        s.addColorStop(0, 'rgba(255, 240, 196, 0.95)'); s.addColorStop(0.3, 'rgba(255, 170, 84, 0.55)'); s.addColorStop(1, 'rgba(255, 110, 40, 0)');
-        g.fillStyle = s; g.beginPath(); g.arc(330, 0, r, 0, Math.PI * 2); g.fill();
-      }
+      g.globalAlpha = alpha * fade;
+      g.translate(x + dx, FLOOR + (pose === 'dead' ? 8 : 0));
+      g.rotate((f.lean + reel) * dir * (down ? 0 : 1) * Math.PI / 180);
+      g.scale(dir * s, s * (1 - f.dip * 0.0045 + (still ? breath * 0.006 : 0)));
+      drawFrame(g, img, set[pose]);
       g.restore();
-      turned(RIG.elbow, arm - ARM_REST, () => part(P.forearm, RIG.forearm));
-    });
+    };
+    // For a blink the last position trails behind the new one, so a blow reads as one movement.
+    const blur = 0.09;
+    if (!amiga && f.was && f.since < blur && set[f.was]) put(f.was, -dir * (f.since / blur) * 16, 0.42 * (1 - f.since / blur));
+    put(f.frame, 0, 1);
 
-    if (f.state === 'stunned' && !fall) {
-      g.globalCompositeOperation = 'lighter';
-      for (let i = 0; i < 3; i++) {
-        const a = this.t * 6 + i * 2.1, sx = -30 + Math.cos(a) * 62, sy = -780 + Math.sin(a) * 14;
-        const s = g.createRadialGradient(sx, sy, 0, sx, sy, 15);
-        s.addColorStop(0, 'rgba(255, 244, 190, 0.95)'); s.addColorStop(1, 'rgba(255, 200, 90, 0)');
-        g.fillStyle = s; g.beginPath(); g.arc(sx, sy, 15, 0, Math.PI * 2); g.fill();
-      }
+    if (enemy && f.state === 'windup' && f.blocked <= 0) this._glint(g, x, f, amiga);
+  }
+
+  // The tell: torchlight catches the blade as he draws it back.
+  _glint(g, x, f, amiga) {
+    const T = this._tall(), [tx, ty] = f.attack === 'high' ? [x + T * 0.42, FLOOR - T * 1.0] : [x + T * 0.45, FLOOR - T * 0.3];
+    const r = (amiga ? 26 : 58) + Math.sin(this.t * 34) * 9;
+    if (amiga) { g.fillStyle = '#ffffbb'; g.fillRect(tx - r, ty - 4, r * 2, 8); g.fillRect(tx - 4, ty - r, 8, r * 2); return; }
+    g.save();
+    g.globalCompositeOperation = 'lighter';
+    const s = g.createRadialGradient(tx, ty, 0, tx, ty, r);
+    s.addColorStop(0, 'rgba(255, 240, 196, 0.95)'); s.addColorStop(0.3, 'rgba(255, 170, 84, 0.5)'); s.addColorStop(1, 'rgba(255, 110, 40, 0)');
+    g.fillStyle = s; g.beginPath(); g.arc(tx, ty, r, 0, Math.PI * 2); g.fill();
+    g.restore();
+  }
+
+  // The path the edge has just cut through the air.
+  _drawSlash(g, f, amiga) {
+    if (!f.slash) return;
+    const dir = f === this.enemy ? -1 : 1, T = this._tall(), u = f.slash.t / 0.2, high = f.slash.line === 'high';
+    const cx = f.x * W + dir * (f.push + T * 0.1), cy = FLOOR - T * (high ? 0.72 : 0.44), rx = T * (high ? 0.88 : 0.86), ry = T * (high ? 0.5 : 0.3);
+    const a0 = high ? -2.75 : 2.5, a1 = high ? 0.04 : 0.12, head = Math.min(1, u * 2.4), tail = clamp(u * 1.7 - 0.5, 0, 1);
+    const from = a0 + (a1 - a0) * tail, to = a0 + (a1 - a0) * head;
+    if (Math.abs(to - from) < 0.5) return;
+    g.save();
+    g.translate(cx, cy); g.scale(dir, 1);
+    if (!amiga) g.globalCompositeOperation = 'lighter';
+    // A crescent, widest at the blade, built up in layers so its tail melts away.
+    const layers = amiga ? 1 : 7;
+    for (let j = 0; j < layers; j++) {
+      const b0 = from + (to - from) * (j / layers) * 0.8, n = 20;
+      g.fillStyle = amiga ? '#cccccc' : `rgba(214, 228, 252, ${0.1 * (1 - u)})`;
+      g.beginPath();
+      for (let i = 0; i <= n; i++) { const a = b0 + (to - b0) * i / n; g.lineTo(Math.cos(a) * rx, Math.sin(a) * ry); }
+      for (let i = n; i >= 0; i--) { const v = i / n, a = b0 + (to - b0) * v, k = 1 - (amiga ? 0.13 : 0.3) * v * v; g.lineTo(Math.cos(a) * rx * k, Math.sin(a) * ry * k); }
+      g.closePath(); g.fill();
     }
     g.restore();
   }
 
-  _drawAmigaDuelist(g, sheet, totalFrames, frame, x, floorY, height) {
-    if (!ready(sheet)) return;
-    const fw = sheet.naturalWidth / totalFrames, fh = sheet.naturalHeight, w = height * fw / fh;
-    g.drawImage(sheet, frame * fw, 0, fw, fh, x - w / 2, floorY - height, w, height);
+  // On your first guard, a mark on the side he has left open.
+  _drawOpening(g, amiga) {
+    const cue = this.guardNum === 1 && this.enemy.state === 'idle' && this.enemy.hurt <= 0 && !this.enemy.blocked ? this.cue() : null;
+    if (cue !== 'high' && cue !== 'low') return;
+    const e = this.enemy, x = e.x * W - this._tall() * 0.02, y = this._height(cue) + (cue === 'low' ? this._tall() * 0.06 : 0), r = this._tall() * (0.085 + 0.012 * Math.sin(this.t * 7));
+    g.save();
+    if (!amiga) { g.shadowColor = 'rgba(20, 8, 0, 0.9)'; g.shadowBlur = 6; }
+    g.strokeStyle = amiga ? '#ffdd44' : `rgba(255, 214, 120, ${0.8 + 0.2 * Math.sin(this.t * 7)})`; g.lineWidth = amiga ? 5 : 4;
+    for (let i = 0; i < 4; i++) { const a = i * Math.PI / 2 + 0.35; g.beginPath(); g.arc(x, y, r, a, a + 0.87); g.stroke(); }
+    g.restore();
   }
 
   getHud() {
@@ -416,17 +489,13 @@ export class SwordGame {
   render() {
     const amiga = this.artMode === 'amiga';
     const g = this.view.begin(amiga);
+    if (amiga) drawBackdrop(g, this.bgAmiga, '#0e1422'); // under the shaken picture, so no edge shows
     g.save();
-    g.translate((Math.random() - 0.5) * 18 * this.shake, (Math.random() - 0.5) * 14 * this.shake);
+    this.cine.open(g, amiga);
     drawBackdrop(g, amiga ? this.bgAmiga : this.bgHd, '#0e1422', amiga ? 0 : 14);
     const p = this.player, e = this.enemy;
 
-    if (amiga) {
-      const pf = p.hp <= 0 ? 6 : p.state === 'strike' ? 4 : p.state === 'parry' ? 3 : p.walking > 0 ? 1 + (Math.floor(p.walking) % 2) : 0;
-      const ef = e.hp <= 0 ? 7 : e.state === 'stunned' ? 6 : e.state === 'parry' ? 5 : e.state === 'strike' ? 4 : e.state === 'windup' ? 3 : e.walking > 0 ? 1 + (Math.floor(e.walking) % 2) : 0;
-      this._drawAmigaDuelist(g, this.heroAmiga, 7, pf, p.x * W, H * 0.95, H * 0.36);
-      this._drawAmigaDuelist(g, this.guardAmiga, 8, ef, e.x * W, H * 0.95, H * 0.36);
-    } else {
+    if (!amiga) {
       // Torch on the stair wall
       const fl = 0.84 + Math.sin(this.t * 17) * 0.09 + Math.sin(this.t * 29) * 0.07;
       const tx = W * 0.343, ty = H * 0.465;
@@ -441,23 +510,22 @@ export class SwordGame {
         g.beginPath(); g.arc(tx + Math.sin(this.t * 2 + em.ph) * (4 + u * 26), ty - u * 150, 1.5, 0, Math.PI * 2); g.fill();
       }
       g.restore();
-      const floor = H * 0.955, height = H * 0.6;
-      const fighters = [[this.bodies.hero, p, false], [e.isCaptain ? this.bodies.captain : this.bodies.guard, e, true]];
-      if (p.state === 'strike') fighters.reverse();
-      for (const [body, f, enemy] of fighters) this._drawFighter(g, body, f, f.x * W, floor, height, enemy);
     }
+    g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'medium';
+    this.debris.drawMarks(g);
+    // Whoever is striking is in front, so his blade is never hidden behind the man it hits.
+    const men = p.state === 'strike' || e.hp <= 0 ? [e, p] : [p, e];
+    for (const f of men) { this._drawMan(g, f, amiga); this._drawSlash(g, f, amiga); }
+    this._drawOpening(g, amiga);
+    // Night mist along the flagstones, in front of their feet.
+    if (!amiga) for (let i = 0; i < 6; i++) puff(g, ((i * 0.23 + this.t * 0.012 * (i % 2 ? 1 : -0.7)) % 1.3 + 1.3) % 1.3 * W - W * 0.15, H * (0.985 + 0.02 * Math.sin(this.t * 0.4 + i)), 200, '128, 146, 178', 0.11);
 
-    g.save();
-    g.globalCompositeOperation = 'lighter';
-    g.lineWidth = amiga ? 5 : 2.2;
-    for (const s of this.sparks) {
-      g.globalAlpha = Math.min(1, Math.max(0, s.life * 2.4));
-      g.strokeStyle = s.col;
-      g.beginPath(); g.moveTo(s.x, s.y); g.lineTo(s.x - s.vx * 0.024, s.y - s.vy * 0.024); g.stroke();
-    }
+    this.debris.draw(g, amiga);
     g.restore();
-    if (!amiga) vignette(g, 0.5);
-    g.restore();
+    if (!amiga) vignette(g, 0.55);
+    if (p.hp <= 0) redEdge(g, Math.min(0.7, p.fall));
+    this.cine.close(g, amiga);
+    if (amiga) this.inks.apply(g);
     this.view.end();
   }
 }

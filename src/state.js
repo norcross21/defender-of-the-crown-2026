@@ -15,6 +15,17 @@ export const UNIT_COSTS = {
 
 export const TOURNAMENT_PURSE = 14;
 
+// Striking a horse: the first time costs one shire, after that all your outer shires and a season's banishment.
+export function disgrace(state) {
+  const outer = getOwnedTerritories(state, state.heroId).filter(t => t.homeCastleOf !== state.heroId).sort((a, b) => a.income - b.income);
+  const again = !!state.fouls, lost = again ? outer : outer.slice(0, 1);
+  state.fouls = (state.fouls || 0) + 1;
+  for (const t of lost) t.owner = null;
+  if (again) state.banishedUntil = state.turn + 6;
+  return { again, lost, recalled: recallStrandedArmy(state) };
+}
+export const banished = state => state.turn < (state.banishedUntil || 0);
+
 // Peacetime strength of a shire's own levy (home castles are held by the lord's home army instead).
 export const baseGarrison = t => ({ soldiers: t.vassals * 2, knights: t.castle ? 2 : 0, catapults: 0 });
 
@@ -154,9 +165,51 @@ export function getTotalArmy(army) {
   return (army.soldiers || 0) + (army.knights || 0) + (army.catapults || 0);
 }
 
-export function getArmyPower(army, leadership = 6) {
-  const leadMul = 0.8 + leadership * 0.055;
-  return ((army.soldiers || 0) * 1.0 + (army.knights || 0) * 7.5 + (army.catapults || 0) * 11) * leadMul;
+// Fighting strength. The battle itself and the advice given on the map use this same sum, so they never disagree.
+export function armyPower(a, leadership = 6, wall = 0) {
+  const raw = (a.soldiers || 0) + (a.knights || 0) * 7.2 + (a.catapults || 0) * 9.5;
+  return raw * (0.82 + leadership * 0.055) * (1 + wall * 0.005);
+}
+
+// Your men are one army: some stay to guard the home castle and the rest march when you say so, wherever they are now.
+export function homeGuard(state) {
+  const p = getPlayer(state), all = addArmies(p.homeArmy, p.campaignArmy);
+  const near = state.territories[p.homeTerritory].neighbors.some(n => state.lords[state.territories[n].owner]?.faction === 'norman');
+  const want = p.guard || { soldiers: near ? Math.max(4, Math.ceil(all.soldiers / 4)) : 4, knights: 0, catapults: 0 };
+  const keep = u => Math.max(0, Math.min(all[u], want[u]));
+  return { soldiers: keep('soldiers'), knights: keep('knights'), catapults: keep('catapults') };
+}
+
+export function strikeForce(state) {
+  const p = getPlayer(state), all = addArmies(p.homeArmy, p.campaignArmy), g = homeGuard(state);
+  return { soldiers: all.soldiers - g.soldiers, knights: all.knights - g.knights, catapults: all.catapults - g.catapults };
+}
+
+export function commitMuster(state) {
+  const p = getPlayer(state), force = strikeForce(state), guard = homeGuard(state);
+  p.campaignArmy = { ...force, location: p.campaignArmy.location };
+  p.homeArmy = guard;
+}
+
+// The likely result of a battle between two armies, each with its leader and any walls it stands behind.
+const ODDS = [[1.12, 'You should win', 'good'], [0.92, 'Evenly matched', 'even'], [0.72, 'Against the odds', 'poor'], [0, 'Near hopeless', 'bad']];
+export function chances(mine, lead, wall, theirs, foeLead, foeWall, robin) {
+  const ratio = (armyPower(mine, lead + (robin ? 2.5 : 0), wall) + 6) / (armyPower(theirs, foeLead, foeWall) + 6) * (robin ? 1.4 : 1);
+  const [, word, tone] = ODDS.find(o => ratio >= o[0]);
+  return { ratio, word, tone };
+}
+
+// How marching on a shire is likely to go, for the men you would send.
+export function outlook(state, terrId) {
+  const p = getPlayer(state), t = state.territories[terrId], force = strikeForce(state), foe = getGarrisonForTerritory(state, terrId);
+  const robin = state.robinBattleBoost, foeLead = t.owner === null ? 4 : state.lords[t.owner].leadership;
+  const against = wall => chances(force, p.leadership, 0, foe, foeLead, wall, robin);
+  const need = Math.ceil(foe.soldiers * 1.5), free = t.owner === null && !t.castle;
+  return {
+    force, foe, need, free, reach: getValidConquestTargets(state).includes(terrId),
+    yields: free && getTotalArmy(force) >= need,
+    ...against(0), walled: t.castle ? against(t.wallIntegrity) : null
+  };
 }
 
 export function getGarrisonForTerritory(state, terrId) {
@@ -237,19 +290,14 @@ export function resolveInvasion(state, attack, res) {
   return { lost: true };
 }
 
+// Your army may cross your own land freely, so it can strike at anything on your borders or go to any shire of yours.
 export function getValidConquestTargets(state) {
-  const p = getPlayer(state);
-  const loc = p.campaignArmy.location;
-  const current = state.territories[loc];
-  const valid = new Set(current.neighbors);
-  // Also allow returning home if adjacent or jumping from any owned shire when at home
-  if (loc === p.homeTerritory) {
-    for (const t of getOwnedTerritories(state, state.heroId)) {
-      for (const n of t.neighbors) valid.add(n);
-    }
+  const p = getPlayer(state), valid = new Set();
+  for (const t of getOwnedTerritories(state, state.heroId)) {
+    valid.add(t.id);
+    for (const n of t.neighbors) valid.add(n);
   }
-  if (loc !== p.homeTerritory) valid.add(p.homeTerritory);
-  else valid.delete(p.homeTerritory);
+  valid.delete(getTotalArmy(p.campaignArmy) ? p.campaignArmy.location : p.homeTerritory);
   return [...valid];
 }
 
@@ -331,7 +379,7 @@ export function advanceMonth(state) {
       l.gold -= 8; l.homeArmy.knights++;
     }
     if (l.gold >= 6) {
-      const buy = Math.min(Math.floor(l.gold * 0.65), Math.round(10 * diffScale));
+      const buy = Math.min(Math.floor(l.gold * 0.65), Math.round(12 * diffScale));
       l.gold -= buy;
       l.homeArmy.soldiers += buy;
     }
@@ -383,7 +431,7 @@ export function advanceMonth(state) {
   }
 
   // Occasional Norman-hosted tournament invitation at Ashby!
-  if (!incomingAttack && state.turn - Math.max(state.lastTournamentTurn, state.lastInviteTurn ?? -5) >= 5 && state.turn >= 3 && Math.random() < 0.35) {
+  if (!incomingAttack && !banished(state) && state.turn - Math.max(state.lastTournamentTurn, state.lastInviteTurn ?? -5) >= 5 && state.turn >= 3 && Math.random() < 0.35) {
     const hosts = state.activeLordIds.filter(id => id !== state.heroId && state.lords[id].alive);
     if (hosts.length) {
       tournamentInvite = hosts[state.turn % hosts.length];

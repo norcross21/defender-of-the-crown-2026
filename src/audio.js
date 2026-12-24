@@ -544,6 +544,59 @@ class SoundEngine {
     n.start(t); n.stop(t + 1.1);
   }
 
+  // Filtered noise with a swell and a tail: the raw material for roars, rubble and arrows.
+  _gust({ type = 'lowpass', from, to, q = 0.7, vol, attack = 0.01, dur, when = 0 }) {
+    const t = this.ctx.currentTime + when;
+    const n = this.ctx.createBufferSource(); n.buffer = this.noiseBuf; n.loop = true;
+    const f = this.ctx.createBiquadFilter(), g = this.ctx.createGain();
+    f.type = type; f.Q.value = q;
+    f.frequency.setValueAtTime(from, t); f.frequency.exponentialRampToValueAtTime(to, t + dur);
+    g.gain.setValueAtTime(0.001, t); g.gain.linearRampToValueAtTime(vol, t + attack); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    n.connect(f); f.connect(g); g.connect(this.sfxBus);
+    n.start(t); n.stop(t + dur + 0.05);
+  }
+
+  _boom(from, to, vol, dur, when = 0) {
+    const t = this.ctx.currentTime + when;
+    const o = this.ctx.createOscillator(), g = this.ctx.createGain();
+    o.type = 'sine'; o.frequency.setValueAtTime(from, t); o.frequency.exponentialRampToValueAtTime(to, t + dur);
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    o.connect(g); g.connect(this.sfxBus);
+    o.start(t); o.stop(t + dur + 0.02);
+  }
+
+  // Weight under a blow. Felt more than heard.
+  playThud(power = 1) {
+    if (!this.ctx || this.muted) return;
+    this._boom(84, 27, 0.7 * power, 0.42);
+    this._gust({ from: 420, to: 70, vol: 0.34 * power, dur: 0.26 });
+  }
+
+  // A wall coming down.
+  playCollapse() {
+    if (!this.ctx || this.muted) return;
+    this._boom(62, 22, 0.9, 1.3);
+    this._gust({ from: 900, to: 90, vol: 0.7, attack: 0.05, dur: 2.1 });
+    for (let i = 0; i < 9; i++) this._gust({ type: 'bandpass', from: 700 - i * 45, to: 180, q: 1.6, vol: 0.3, dur: 0.16, when: 0.12 + i * 0.13 + Math.random() * 0.06 });
+  }
+
+  playHeartbeat() {
+    if (!this.ctx || this.muted) return;
+    this._boom(58, 38, 0.5, 0.14); this._boom(50, 34, 0.36, 0.16, 0.2);
+  }
+
+  // Many throats at once.
+  playRoar(vol = 0.3) {
+    if (!this.ctx || this.muted) return;
+    this._gust({ type: 'bandpass', from: 380, to: 720, q: 1.1, vol, attack: 0.18, dur: 1.3 });
+    this._gust({ type: 'bandpass', from: 900, to: 1250, q: 2.4, vol: vol * 0.5, attack: 0.25, dur: 1.1 });
+  }
+
+  playArrows() {
+    if (!this.ctx || this.muted) return;
+    for (let i = 0; i < 4; i++) this._gust({ type: 'bandpass', from: 2600 - i * 180, to: 1100, q: 3.2, vol: 0.09, attack: 0.05, dur: 0.34, when: i * 0.06 });
+  }
+
   playHorn(notes = [62, 69, 74]) {
     if (!this.ctx || this.muted) return;
     const t = this.ctx.currentTime;
