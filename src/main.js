@@ -35,10 +35,27 @@ let lastTs = 0;
 const fmtUnit = (n, s, p) => `${n} ${n === 1 ? s : p}`;
 const fmtArmy = a => `${fmtUnit(a.soldiers, 'Soldier', 'Soldiers')} · ${fmtUnit(a.knights, 'Knight', 'Knights')} · ${fmtUnit(a.catapults, 'Catapult', 'Catapults')}`;
 
-// Preload all 2026 HD oil paintings at boot so modals (Sherwood, Hearth, Gallery) never flash blank!
-['title.jpg','joust.jpg','siege.jpg','courtyard.jpg','sherwood.jpg','hearth.jpg','battle.jpg','battle_charge.jpg','coronation.jpg','hero_wilfred.jpg','hero_cedric.jpg','hero_geoffrey.jpg','hero_wolfric.jpg'].forEach(f => {
-  const img = new Image(); img.src = `/art/hd/${f}`;
-});
+// Fetch the pictures ahead of time, so no scene opens blank or half drawn on a slow line: those of the
+// art style in use first, then the small 1986 set, then the figures. Holding on to them keeps them in memory.
+const PLATES = {
+  hd: ['title.jpg', 'joust.jpg', 'siege.jpg', 'courtyard.jpg', 'sherwood.jpg', 'hearth.jpg', 'battle.jpg', 'battle_charge.jpg', 'coronation.jpg', 'hero_wilfred.jpg', 'hero_cedric.jpg', 'hero_geoffrey.jpg', 'hero_wolfric.jpg'],
+  amiga: ['splash2.png', 'char.png', 'sherwood.png', 'joust.png', 'charge.png', 'siege.png', 'sword2.png', 'love.png', 'battle.png', 'closing.png', 'sprites/joust_knight_amiga.png', 'sprites/sword_hero_amiga.png', 'sprites/sword_guard_amiga.png']
+};
+const FIGURES = ['joust_rider.png', 'joust_horse.png', 'joust_horse_bare.png', 'joust_lance_hd.png', 'siege_engine.png', 'siege_arm.png', 'siege_boulder.png', 'duel_guard.png', 'duel_captain.png', 'duel_leg_back.png', 'duel_leg_front.png', 'duel_forearm.png', 'duel_sword.png', 'foot_a.webp', 'foot_b.webp', 'cav_lance.webp', 'cav_pair.webp', 'cav_front.webp'];
+const held = new Map();
+function fetchAhead(folder, names) {
+  return Promise.all(names.map(n => {
+    const src = `/art/${folder}/${n}`;
+    if (!held.has(src)) {
+      const img = new Image();
+      held.set(src, new Promise(done => { img.onload = () => done(img); img.onerror = () => { held.delete(src); done(null); }; }));
+      img.src = src;
+    }
+    return held.get(src);
+  }));
+}
+const fetchPictures = () => fetchAhead(artMode, PLATES[artMode]).then(() => fetchAhead('amiga', PLATES.amiga)).then(() => fetchAhead('hd/sprites', FIGURES));
+fetchPictures();
 
 function artUrl(hdName, amigaName) {
   return artMode === 'amiga' ? `/art/amiga/${amigaName}` : `/art/hd/${hdName}`;
@@ -65,6 +82,7 @@ btnArt.onclick = () => {
   sound.init(); sound.playClick();
   artMode = artMode === 'hd' ? 'amiga' : 'hd';
   if (state) { state.artMode = artMode; saveGame(state); }
+  fetchPictures();
   if (actionGame) actionGame.artMode = artMode;
   updateTopBar();
   refreshArt();
