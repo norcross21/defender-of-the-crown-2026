@@ -304,7 +304,7 @@ function launchQuickPractice(kind) {
           title: res.won ? 'Field Victory!' : res.retreated ? 'Orderly Withdrawal' : 'Defeat on the Field',
           kicker: 'Practice Field Battle',
           bodyHtml: `<p>Your surviving host: <b>${fmtArmy(res.playerArmy)}</b>.</p>`,
-          sceneHd: 'battle.jpg', sceneAmiga: '../hd/battle.jpg',
+          sceneHd: 'battle.jpg', sceneAmiga: 'battle.png',
           buttons: [
             { label: 'Fight Again', cls: 'gold', onClick: () => launchQuickPractice('battle') },
             { label: 'Back to Title', onClick: () => renderTitle() }
@@ -890,7 +890,7 @@ function handleConquestOutcome(terr, enemyLord, wasSiege, res) {
       title: `Victory at ${terr.name}!`,
       kicker: wasSiege ? 'Fortress Captured' : 'Territory Conquered',
       bodyHtml: `<p>${terr.name} now flies your Saxon banner (+${terr.income}g/month).${extra}</p><p>Surviving Campaign Army: <b>${fmtArmy(p.campaignArmy)}</b>.</p>`,
-      sceneHd: wasSiege ? 'siege.jpg' : 'battle.jpg', sceneAmiga: wasSiege ? 'siege.png' : '../hd/battle.jpg',
+      sceneHd: wasSiege ? 'siege.jpg' : 'battle.jpg', sceneAmiga: wasSiege ? 'siege.png' : 'battle.png',
       buttons: [{ label: 'Continue Campaign', cls: 'gold', onClick: () => endPlayerTurn() }]
     });
   } else {
@@ -1378,7 +1378,7 @@ function startBattle(territoryName, playerLord, enemyName, enemyColor, enemyLead
     <button class="gold" id="btStand">Stand &amp; Fight</button>
     <button id="btFlank">Outflank (Knights)</button>
     <button class="crimson" id="btRetreat">Retreat</button>
-  `, mode === 'field' ? 'battle.jpg' : 'siege.jpg', mode === 'field' ? '../hd/battle.jpg' : 'siege.png');
+  `, mode === 'field' ? 'battle.jpg' : 'siege.jpg', mode === 'field' ? 'battle.png' : 'siege.png');
   actionGame = new BattleGame(cv, {
     territoryName, playerLord, enemyName, enemyColor, enemyLeadership,
     playerArmy, enemyArmy, mode, wall, robinBoost, artMode,

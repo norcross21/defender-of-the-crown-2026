@@ -8,6 +8,8 @@ const shotRange = (deg, power, wind) => Math.sin(2 * deg * Math.PI / 180) * (0.4
 // The engine sprite (902×705) and its throwing arm (180×623), drawn at one scale.
 const ENGINE = { x: W * 0.45, base: H * 0.985, scale: 0.47, w: 902, h: 705, pivotX: 451, pivotY: 492, wheels: 694 };
 const ARM = { len: 545, cupH: 123, pivotX: 90, pivotY: 613 };
+// The 1986 engine is part of the plate, without its arm. In that screen's 320×200 pixels:
+const PLATE = { x: 169, pivot: 168, len: 32, cup: 137 };
 const LOADED = 1.42; // radians back from upright
 
 export class SiegeGame {
@@ -118,7 +120,7 @@ export class SiegeGame {
     const range = shotRange(this.angle, pwr, this.wind);
     const hitCastle = range >= HIT_MIN && range <= HIT_MAX;
     const short = range < HIT_MIN;
-    const amiga = this.artMode === 'amiga';
+    const amiga = this.artMode === 'amiga', engineX = amiga ? PLATE.x / 320 : ENGINE.x / W;
     // Walls run across x .22–.70 of the painting; short shots land on the slope, long ones in the hills beyond.
     const dest = hitCastle
       ? { x: clamp(0.3 + Math.random() * 0.34 + this.wind * 0.006, 0.25, 0.69), y: lerp(0.545, 0.445, (range - HIT_MIN) / (HIT_MAX - HIT_MIN)) }
@@ -126,14 +128,14 @@ export class SiegeGame {
         : { x: 0.87 + Math.random() * 0.06, y: 0.565 };
     this.projectile = {
       ammo, t: -0.13, dur: hitCastle ? 1.35 : short ? 1.05 : 1.75,
-      startX: amiga ? 0.53 : ENGINE.x / W, startY: amiga ? 0.72 : 0.6,
+      startX: engineX, startY: amiga ? PLATE.cup / 200 : 0.6,
       destX: dest.x, destY: dest.y, arc: hitCastle ? 0.33 : short ? 0.2 : 0.46,
       range, hitCastle, short, trail: 0
     };
     sound.playCatapultLaunch();
     for (let i = 0; i < 12; i++) {
       this.smoke.push({
-        x: ENGINE.x + (Math.random() - 0.5) * 380, y: ENGINE.base - 6,
+        x: engineX * W + (Math.random() - 0.5) * 380, y: ENGINE.base - 6,
         vx: (Math.random() - 0.5) * 60, vy: -12 - Math.random() * 20,
         r: 12 + Math.random() * 18, grow: 24, alpha: 0.22, col: [120, 112, 84], life: 1.1, maxLife: 1.1
       });
@@ -347,6 +349,23 @@ export class SiegeGame {
     if (!this.projectile || this.projectile.t < 0) this._drawShot(g, this.projectile ? this.projectile.ammo : this.ammo, px, cupY - ch * 0.12, 25 * grow);
   }
 
+  // The same swing in 1986 pixels.
+  _drawAmigaArm(g) {
+    const P = PLATE, a = this.arm, near = Math.sin(a);
+    const box = (x, y, w, h, c) => { g.fillStyle = c; g.fillRect(x * 4, y * 3.6, w * 4, h * 3.6); };
+    const cup = Math.round(P.pivot - (Math.cos(a) - near * 0.6) * P.len), x = P.x + (this.charging ? Math.round((Math.random() - 0.5) * this.power * 1.6) : 0);
+    const top = Math.min(cup, P.pivot), len = Math.abs(cup - P.pivot) + 1, w = near > 0.6 ? 5 : 3, l = x - (w >> 1);
+    box(l - 1, top, w + 2, len, '#221100');
+    box(l, top, w, len, '#885522');
+    box(l, top, 1, len, '#996644');
+    box(l + w - 1, top, 1, len, '#664411');
+    const cw = near > 0.6 ? 13 : 9, cl = x - (cw >> 1);
+    box(cl, cup - 1, cw, 5, '#221100');
+    box(cl + 1, cup - 1, cw - 2, 4, '#664411');
+    box(cl + 1, cup + 2, cw - 2, 1, '#996644');
+    if (!this.projectile || this.projectile.t < 0) this._drawShot(g, this.projectile ? this.projectile.ammo : this.ammo, (x + 0.5) * 4, (cup - 1) * 3.6, near > 0.6 ? 19 : 14);
+  }
+
   _drawCommander(g) {
     if (!ready(this.commanderHd)) return;
     const h = H * 0.4, w = h * this.commanderHd.naturalWidth / this.commanderHd.naturalHeight;
@@ -401,7 +420,7 @@ export class SiegeGame {
     }
     g.restore();
 
-    if (!amiga) { this._drawEngine(g); this._drawCommander(g); }
+    if (amiga) this._drawAmigaArm(g); else { this._drawEngine(g); this._drawCommander(g); }
     if (this.projectile && this.projectile.t >= 0) {
       const p = this._shotAt(this.projectile);
       this._drawShot(g, this.projectile.ammo, p.x, p.y, p.r, p.u * 8);

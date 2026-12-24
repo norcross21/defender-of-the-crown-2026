@@ -164,6 +164,19 @@ assert.ok(held > field && field > storm, `walls: defending ${held}, field ${fiel
   g.setTactic('outflank'); assert.equal(g.tactic, 'stand');
 }
 
+{ // 1986 mode: a frame comes out in at most 32 colours, and pixels already in one of them are not touched.
+  const { AmigaInks, SIEGE_INKS, FIELD_INKS } = await import('../src/stage.js');
+  for (const set of [SIEGE_INKS, FIELD_INKS]) {
+    const inks = new AmigaInks(set, ['#2b5ca8', '#9c2424'], 1.3), d = new Uint8ClampedArray(320 * 200 * 4).map((_, i) => (i % 4 === 3 ? 255 : (i * 7919) % 256));
+    const kept = set[5]; d.set([...kept, 255], 400);
+    inks.apply({ getImageData: () => ({ data: d }), putImageData() {} });
+    const seen = new Set(); for (let i = 0; i < d.length; i += 4) seen.add(`${d[i]},${d[i + 1]},${d[i + 2]}`);
+    assert.ok(inks.inks.length <= 32 && seen.size <= 32, `${seen.size} colours`);
+    assert.deepEqual([...d.slice(400, 403)], kept);
+    assert.ok(inks.inks.flat().every(v => v % 17 === 0), 'an Amiga channel has 16 steps');
+  }
+}
+
 // ---- Every scene can be walked out of, and says you lost
 for (const g of [
   new JoustGame(makeCanvas(), { playerLord: lord(7), opponent: lord(7), stakes: 'fame', artMode: 'hd' }),

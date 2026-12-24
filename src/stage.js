@@ -83,6 +83,50 @@ export function drawBackdrop(g, img, fallback, bleed = 0) {
   else { g.fillStyle = fallback; g.fillRect(0, 0, W, H); }
 }
 
+// ---- 1986 colours: 32 at a time, each channel in 16 steps, blended by dithering.
+const amigaStep = v => Math.round(clamp(v, 0, 255) / 17) * 17;
+// The colours of the original siege plate, and a set of the same kind for open country.
+export const SIEGE_INKS = [[102, 119, 68], [119, 102, 85], [68, 51, 34], [153, 136, 119], [102, 85, 68], [68, 153, 187], [238, 221, 204], [68, 85, 34], [170, 153, 136], [51, 34, 17], [204, 187, 170], [68, 68, 68], [136, 153, 102], [204, 136, 102], [153, 102, 68], [0, 0, 0], [34, 17, 0], [102, 68, 17], [68, 102, 136], [136, 85, 34], [34, 68, 102], [34, 51, 68], [68, 85, 85], [68, 85, 102], [68, 68, 85], [221, 204, 0]];
+export const FIELD_INKS = [[0, 0, 0], [34, 17, 0], [51, 34, 17], [68, 51, 34], [102, 85, 68], [153, 136, 119], [204, 187, 170], [238, 221, 204], [34, 51, 68], [68, 85, 102], [102, 119, 136], [136, 153, 170], [187, 204, 221], [255, 238, 187], [238, 204, 119], [34, 51, 17], [68, 85, 34], [102, 119, 68], [136, 153, 68], [170, 170, 102], [102, 68, 17], [136, 85, 34], [153, 102, 68], [204, 136, 102], [119, 119, 119], [68, 68, 68]];
+const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+
+export class AmigaInks {
+  // cloth: the two lords' colours, each kept in a light, a middle and a dark shade.
+  constructor(inks, cloth, vivid = 1) {
+    const shades = cloth.flatMap(hex => [1.45, 1, 0.55].map(k => hexRgb(hex).map(v => amigaStep(v * k))));
+    this.inks = [...inks, ...shades];
+    this.vivid = vivid;
+    this.exact = new Set(this.inks.map(([r, g, b]) => r << 16 | g << 8 | b));
+    this.nearest = new Uint8Array(32768).fill(255);
+  }
+
+  _find(key) {
+    const r = (key >> 10) * 8.226, g = (key >> 5 & 31) * 8.226, b = (key & 31) * 8.226;
+    let best = 0, near = Infinity;
+    this.inks.forEach(([ir, ig, ib], i) => {
+      const d = (r - ir) ** 2 * 0.3 + (g - ig) ** 2 * 0.59 + (b - ib) ** 2 * 0.22;
+      if (d < near) { near = d; best = i; }
+    });
+    return this.nearest[key] = best;
+  }
+
+  // Repaint a 320×200 frame in these colours. Pixels already in one of them are left alone.
+  apply(ctx) {
+    const data = ctx.getImageData(0, 0, 320, 200), d = data.data, v = this.vivid;
+    for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+      let r = d[i], g = d[i + 1], b = d[i + 2];
+      if (this.exact.has(r << 16 | g << 8 | b)) continue;
+      r *= 1.18; g *= 1.18; b *= 1.18; // the oils are darker than an Amiga palette ever was
+      const l = r * 0.3 + g * 0.59 + b * 0.11, dot = (BAYER[(p / 320 & 3) * 4 + (p % 320 & 3)] - 7.5) * 2.4 + (l - 110) * (v - 1) * 0.5;
+      r = clamp(l + (r - l) * v + dot, 0, 255); g = clamp(l + (g - l) * v + dot, 0, 255); b = clamp(l + (b - l) * v + dot, 0, 255);
+      const key = (r >> 3) << 10 | (g >> 3) << 5 | b >> 3;
+      const n = this.nearest[key] === 255 ? this._find(key) : this.nearest[key], ink = this.inks[n];
+      d[i] = ink[0]; d[i + 1] = ink[1]; d[i + 2] = ink[2];
+    }
+    ctx.putImageData(data, 0, 0);
+  }
+}
+
 // A round gradient squashed flat, so the edge fades out in every direction.
 export function softShadow(g, x, y, rx, ry, alpha = 0.6, rgb = '10, 9, 6') {
   g.save();

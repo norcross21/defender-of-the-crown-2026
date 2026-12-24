@@ -1,5 +1,5 @@
 import { sound } from './audio.js';
-import { W, H, clamp, lerp, SceneView, loadImage, ready, drawBackdrop, softShadow, puff, vignette, dyeCloth, imgW, imgH } from './stage.js';
+import { W, H, clamp, lerp, SceneView, loadImage, ready, drawBackdrop, softShadow, puff, vignette, dyeCloth, imgW, imgH, AmigaInks, SIEGE_INKS, FIELD_INKS } from './stage.js';
 
 // Field battle. The two hosts on screen are the two armies: figures thin out as men fall,
 // and the line moves towards whoever is losing.
@@ -32,6 +32,9 @@ export class BattleGame {
     this.bgAmiga = loadImage(castle ? '/art/amiga/siege.png' : '/art/hd/battle.jpg');
     this.art = Object.fromEntries(['foot_a', 'foot_b', 'cav_lance', 'cav_pair', 'cav_front'].map(n => [n, loadImage(`/art/hd/sprites/${n}.webp`)]));
     this.boulderHd = loadImage('/art/hd/sprites/siege_boulder.png');
+
+    // The disks have no picture of a field battle, so in 1986 mode ours is repainted in Amiga colours.
+    this.inks = new AmigaInks(castle ? SIEGE_INKS : FIELD_INKS, [this.playerLord.color, this.enemyColor], castle ? 1.1 : 1.35);
 
     this.tactic = 'stand';
     this.t = 0;
@@ -289,9 +292,12 @@ export class BattleGame {
   render() {
     const amiga = this.artMode === 'amiga';
     const g = this.view.begin(amiga);
+    g.imageSmoothingEnabled = !(amiga && this.mode !== 'field'); // the siege plate is already pixels
     g.save();
     g.translate((Math.random() - 0.5) * 12 * this.shake, (Math.random() - 0.5) * 9 * this.shake);
     drawBackdrop(g, amiga ? this.bgAmiga : this.bgHd, '#3d4d35', amiga ? 0 : 10);
+    g.imageSmoothingEnabled = true;
+    g.imageSmoothingQuality = amiga ? 'medium' : 'high';
 
     const list = this.fallen.map(f => ({ d: f.depth - 0.02, draw: () => this._drawUnit(g, f, f.side, f.x, Math.max(0.01, f.t)) }));
     for (const host of [this.hosts.e, this.hosts.p]) {
@@ -327,6 +333,7 @@ export class BattleGame {
     }
     if (!amiga) vignette(g, 0.4);
     g.restore();
+    if (amiga) this.inks.apply(g);
     this.view.end();
   }
 }

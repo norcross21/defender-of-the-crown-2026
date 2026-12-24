@@ -498,3 +498,6 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 @media (prefers-reduced-motion: reduce) { .hero-inner, .modal-card { animation: none; } }
 @media (hover: none), (max-width: 680px) { .key { display: none; } }
 @media (max-width: 1000px) { .top-meta { display: none; } }
+/* Fingers need a bigger target than a mouse does. */
+@media (pointer: coarse), (max-width: 680px) { .top-actions button { min-height: 40px; min-width: 44px; } }
+@media (max-height: 520px) and (orientation: landscape) { .top-actions button { min-height: 32px; } }
