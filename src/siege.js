@@ -153,9 +153,12 @@ export class SiegeGame {
   retreatSiege() {
     if (this.onComplete) {
       const cb = this.onComplete; this.onComplete = null;
-      cb({ action: 'retreat', wallIntegrity: Math.max(0, Math.round(this.wallHp)), garrison: this.garrison });
+      cb(this.ifLeft());
     }
   }
+
+  // How the fight ends if the player walks away this instant. Changes nothing.
+  ifLeft() { return { action: 'retreat', wallIntegrity: Math.max(0, Math.round(this.wallHp)), garrison: { ...this.garrison } }; }
 
   _resolveImpact(proj) {
     const ix = proj.destX * W, iy = proj.destY * H;

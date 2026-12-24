@@ -154,6 +154,53 @@ function confirmForfeit() {
   });
 }
 
+// A campaign fight is saved as it goes, with the result it has if you leave now. Reloading the page
+// is then the same as walking out: it cannot undo a fight that is going badly.
+let fightSavedAt = 0;
+function recordFight() {
+  const fight = state?.pendingAction;
+  if (!inCampaign || !actionGame || !fight) return;
+  if (fight.type === 'fight') fight.res = actionGame.ifLeft();
+  else if (fight.type === 'invasion') {
+    // An attack on you is not given up: the men still standing fight on.
+    fight.stand = { defenders: { ...actionGame.pArmy }, robinBoost: actionGame.robinBoost, res: actionGame.outcome };
+    fight.army = { ...actionGame.eArmy };
+  } else return;
+  fight.over = !!actionGame.outcome;
+  fightSavedAt = performance.now();
+  saveGame(state);
+}
+window.addEventListener('pagehide', recordFight);
+document.addEventListener('visibilitychange', () => { if (document.hidden) recordFight(); }); // phones close hidden pages without a word
+
+function beginFight(fight, start) {
+  state.pendingAction = { type: 'fight', ...fight };
+  start(res => endFight(fight, res));
+  recordFight();
+}
+
+function endFight(fight, res) {
+  state.pendingAction = null;
+  if (fight.kind === 'joust') { handleJoustOutcome(state.lords[fight.oppId], fight.stakes, fight.oppShireId, fight.myShireId, res); return; }
+  const t = state.territories[fight.territoryId], lord = t.owner === null ? null : state.lords[t.owner];
+  if (fight.kind === 'raid') handleRaidOutcome(lord, t, fight.hasLady, res);
+  else if (fight.kind === 'siege') handleSiegeOutcome(t, lord, res);
+  else handleConquestOutcome(t, lord, fight.wasSiege, res);
+}
+
+// Back from a reload in the middle of a fight.
+function resumeFight({ res, over, ...fight }) {
+  if (over) { endFight(fight, res); return; }
+  const place = fight.kind === 'joust' ? 'the lists at Ashby' : fight.kind === 'raid' ? `the raid on ${state.territories[fight.territoryId].name} Castle`
+    : fight.kind === 'siege' ? `the siege of ${state.territories[fight.territoryId].name} Castle` : `the battle for ${state.territories[fight.territoryId].name}`;
+  showModal({
+    title: 'You Left the Fight',
+    kicker: 'Campaign',
+    bodyHtml: `<p>You left ${place} before it was over, so it counts as giving up.</p>`,
+    buttons: [{ label: 'Continue', cls: 'gold', onClick: () => endFight(fight, res) }]
+  });
+}
+
 function stopAction() {
   if (actionGame) {
     actionGame.destroy();
@@ -291,6 +338,7 @@ function renderTitle() {
       state = saved; state.artMode = artMode;
       renderStrategy();
       if (state.pendingAction?.type === 'invasion') openInvasion(state.pendingAction);
+      else if (state.pendingAction?.type === 'fight') resumeFight(state.pendingAction);
       else if (state.pendingAction?.type === 'tournament') openTournamentSetup(state.pendingAction.hostId);
       else if (state.pendingAction?.type === 'monthEnd') endPlayerTurn();
     };
@@ -647,7 +695,7 @@ function onTerritoryClicked(terrId) {
     const hasLady = targetLord.captiveLady && targetLord.homeTerritory === t.id;
     const robinHelp = state.robinRaidBoost;
     state.robinRaidBoost = false;
-    startSwordfight(p, targetLord, t.name, robinHelp, hasLady, res => handleRaidOutcome(targetLord, t, hasLady, res));
+    beginFight({ kind: 'raid', territoryId: t.id, hasLady }, done => startSwordfight(p, targetLord, t.name, robinHelp, hasLady, done));
     return;
   }
 
@@ -691,20 +739,7 @@ function onTerritoryClicked(terrId) {
       const enemyLord = t.owner === null ? null : state.lords[t.owner];
       const defLord = enemyLord || levyOf(t); // a castle can stand unclaimed after its lord is stripped of it
       const gar = getGarrisonForTerritory(state, terrId);
-      startSiege(p, t.name, defLord, p.campaignArmy, gar, t.wallIntegrity, siegeRes => {
-        t.wallIntegrity = siegeRes.wallIntegrity;
-        setGarrisonForTerritory(state, t.id, siegeRes.garrison);
-        if (siegeRes.action === 'retreat') {
-          logEvent(`Lifted the siege of ${t.name} Castle (walls at ${t.wallIntegrity}%).`);
-          endPlayerTurn();
-          return;
-        }
-        // Storm the castle walls in a Field Battle!
-        const boost = state.robinBattleBoost;
-        state.robinBattleBoost = false;
-        startBattle(t.name, p, defLord.name, defLord.color, defLord.leadership,
-          p.campaignArmy, siegeRes.garrison, { mode: 'storm', wall: t.wallIntegrity, robinBoost: boost }, bRes => handleConquestOutcome(t, enemyLord, true, bRes));
-      });
+      beginFight({ kind: 'siege', territoryId: t.id }, done => startSiege(p, t.name, defLord, p.campaignArmy, gar, t.wallIntegrity, done));
       return;
     }
 
@@ -725,11 +760,10 @@ function onTerritoryClicked(terrId) {
     const boost = state.robinBattleBoost;
     state.robinBattleBoost = false;
     const foe = enemyLord || levyOf(t);
-    startBattle(
+    beginFight({ kind: 'battle', territoryId: t.id, wasSiege: false }, done => startBattle(
       t.name, p, foe.name, foe.color, foe.leadership,
-      p.campaignArmy, gar, { mode: 'field', robinBoost: boost },
-      bRes => handleConquestOutcome(t, enemyLord, false, bRes)
-    );
+      p.campaignArmy, gar, { mode: 'field', robinBoost: boost }, done
+    ));
   }
 }
 
@@ -893,6 +927,22 @@ function openCampaignOrders() {
     }
   };
   renderMuster();
+}
+
+function handleSiegeOutcome(t, enemyLord, siegeRes) {
+  const p = getPlayer(state), defLord = enemyLord || levyOf(t);
+  t.wallIntegrity = siegeRes.wallIntegrity;
+  setGarrisonForTerritory(state, t.id, siegeRes.garrison);
+  if (siegeRes.action === 'retreat') {
+    logEvent(`Lifted the siege of ${t.name} Castle (walls at ${t.wallIntegrity}%).`);
+    endPlayerTurn();
+    return;
+  }
+  // Storm the castle walls in a Field Battle!
+  const boost = state.robinBattleBoost;
+  state.robinBattleBoost = false;
+  beginFight({ kind: 'battle', territoryId: t.id, wasSiege: true }, done => startBattle(t.name, p, defLord.name, defLord.color, defLord.leadership,
+    p.campaignArmy, siegeRes.garrison, { mode: 'storm', wall: t.wallIntegrity, robinBoost: boost }, done));
 }
 
 function handleConquestOutcome(terr, enemyLord, wasSiege, res) {
@@ -1090,7 +1140,7 @@ function openTournamentSetup(hostId) {
             const stakeLabel = stakes === 'land'
               ? `Territory of ${state.territories[targetShireId].name}`
               : 'Champion’s Purse & Royal Fame';
-            startJoust(p, opp, stakeLabel, res => handleJoustOutcome(opp, stakes, targetShireId, myStake?.id, res));
+            beginFight({ kind: 'joust', oppId: opp.id, stakes, oppShireId: targetShireId, myShireId: myStake?.id }, done => startJoust(p, opp, stakeLabel, done));
           }
         },
         hostId !== null ? { label: 'Decline', onClick: () => { state.pendingAction = null; saveGame(state); } } : { label: 'Cancel' }
@@ -1270,7 +1320,21 @@ function openInvasion(attack) {
   const atk = state.lords[attack.attackerId];
   const terr = state.territories[attack.territoryId];
   const p = getPlayer(state);
-  const defenders = getGarrisonForTerritory(state, terr.id);
+  const defenders = attack.stand?.defenders || getGarrisonForTerritory(state, terr.id);
+  const settled = res => {
+    const { lost } = resolveInvasion(state, attack, res);
+    logEvent(lost ? `${atk.name} seized ${terr.name} from your realm!` : `Drove ${atk.name} back from ${terr.name}!`);
+    const end = checkCampaignEnd(state);
+    if (end.ended) { renderEnding(end); return; }
+    renderStrategy();
+    showModal({
+      title: lost ? `${terr.name} Is Lost` : `${terr.name} Holds!`,
+      kicker: 'Norman Invasion',
+      bodyHtml: `<p>${lost ? `${atk.name} now holds ${terr.name}. Your survivors have fallen back to ${state.territories[p.homeTerritory].name}.` : `${atk.name} is beaten back. Your survivors: <b>${fmtArmy(res.playerArmy)}</b>.`}</p>`,
+      buttons: [{ label: 'Return to Map', cls: 'gold' }]
+    });
+  };
+  if (attack.stand?.res) { settled(attack.stand.res); return; } // the page was closed as the last man fell
   showModal({
     title: `${terr.name} Under Attack!`,
     kicker: 'Norman Invasion',
@@ -1279,22 +1343,11 @@ function openInvasion(attack) {
       label: 'Defend the Shire →',
       cls: 'crimson',
       onClick: () => {
-        const robinBoost = state.robinBattleBoost;
+        const robinBoost = state.robinBattleBoost || !!attack.stand?.robinBoost;
         state.robinBattleBoost = false;
         startBattle(terr.name, p, atk.name, atk.color, atk.leadership, defenders, attack.army,
-          { mode: terr.castle ? 'defend' : 'field', wall: terr.castle ? terr.wallIntegrity : 0, robinBoost, lastStand: terr.homeCastleOf === state.heroId }, res => {
-          const { lost } = resolveInvasion(state, attack, res);
-          logEvent(lost ? `${atk.name} seized ${terr.name} from your realm!` : `Drove ${atk.name} back from ${terr.name}!`);
-          const end = checkCampaignEnd(state);
-          if (end.ended) { renderEnding(end); return; }
-          renderStrategy();
-          showModal({
-            title: lost ? `${terr.name} Is Lost` : `${terr.name} Holds!`,
-            kicker: 'Norman Invasion',
-            bodyHtml: `<p>${lost ? `${atk.name} now holds ${terr.name}. Your survivors have fallen back to ${state.territories[p.homeTerritory].name}.` : `${atk.name} is beaten back. Your survivors: <b>${fmtArmy(res.playerArmy)}</b>.`}</p>`,
-            buttons: [{ label: 'Return to Map', cls: 'gold' }]
-          });
-        });
+          { mode: terr.castle ? 'defend' : 'field', wall: terr.castle ? terr.wallIntegrity : 0, robinBoost, lastStand: terr.homeCastleOf === state.heroId }, settled);
+        recordFight();
       }
     }]
   });
@@ -1527,6 +1580,7 @@ function tick(ts) {
     const cur = actionGame;
     if (!paused) cur.step(dt);
     if (actionGame !== cur) return;
+    if (ts - fightSavedAt > 1000 || (cur.outcome && !state?.pendingAction?.over)) recordFight();
     cur.render();
     updateHud(cur.getHud());
     syncControls(cur);

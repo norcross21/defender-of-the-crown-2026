@@ -63,6 +63,13 @@ export class BattleGame {
 
   forfeit() { this.setTactic('retreat'); this.finishTimer = 0; }
 
+  // How the fight ends if the player walks away this instant. Changes nothing.
+  ifLeft() {
+    return this.outcome || { won: false, retreated: true, playerArmy: this._retreating(), enemyArmy: { ...this.eArmy } };
+  }
+
+  _retreating() { return { ...this.pArmy, soldiers: Math.floor(this.pArmy.soldiers * 0.85) }; }
+
   // Turn an army into figures standing in ranks. side: 1 faces right (you), -1 faces left.
   _muster(army, side) {
     const units = [];
@@ -119,7 +126,7 @@ export class BattleGame {
     } else if (tac === 'retreat') {
       this.banner = 'Sound the retreat! Save what men you can.';
       sound.playHorn([62, 57, 53]);
-      this.pArmy.soldiers = Math.floor(this.pArmy.soldiers * 0.85);
+      this.pArmy = this._retreating();
       this._end({ won: false, retreated: true }, 1.6);
     }
   }

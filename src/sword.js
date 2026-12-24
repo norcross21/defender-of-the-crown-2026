@@ -135,11 +135,14 @@ export class SwordGame {
     this.finished = true;
     this.finishTimer = 1.6;
     this.banner = 'You slip back over the wall and away into the night.';
-    this.outcome = { won: false, fled: true, captured: false };
+    this.outcome = this.ifLeft();
     sound.playHorn([57, 52, 48]);
   }
 
   forfeit() { this.flee(); this.finishTimer = 0; }
+
+  // How the fight ends if the player walks away this instant. Changes nothing.
+  ifLeft() { return this.outcome || { won: false, fled: true, captured: false }; }
 
   _spawnSparks(x, y, col = '#ffdf78', n = 22) {
     for (let i = 0; i < n; i++) {
