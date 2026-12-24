@@ -5,7 +5,8 @@ import {
   createNewGame, getPlayer, getOwnedTerritories, getMonthlyIncome,
   getTotalArmy, getGarrisonForTerritory, getValidConquestTargets,
   checkCampaignEnd, advanceMonth, saveGame, loadGame, clearSave,
-  setGarrisonForTerritory, resolveInvasion, baseGarrison, addArmies, recallStrandedArmy, TOURNAMENT_PURSE
+  setGarrisonForTerritory, resolveInvasion, baseGarrison, addArmies, TOURNAMENT_PURSE,
+  recallStrandedArmy, chances, homeGuard, strikeForce, commitMuster, outlook, disgrace, banished
 } from './state.js';
 import { EnglandMap } from './map.js';
 import { JoustGame } from './joust.js';
@@ -28,7 +29,7 @@ let artMode = (settings.art || state?.artMode) === 'amiga' ? 'amiga' : 'hd';
 sound.amigaMix = !!settings.amigaMix;
 sound.muted = !!settings.muted;
 const keepSettings = () => {
-  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ art: artMode, amigaMix: sound.amigaMix, muted: sound.muted })); } catch {}
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ art: artMode, amigaMix: sound.amigaMix, muted: sound.muted, played: settings.played })); } catch {}
 };
 let activeView = 'title'; // title | select | strategy | action
 let mapController = null;
@@ -36,7 +37,7 @@ let mapView = null; // kept between visits so the map is only prepared once
 let paused = false;
 let inCampaign = false;
 let actionGame = null;
-let mapSelectionMode = null; // null | 'conquest' | 'raid' | 'castle' | 'joustLand'
+let mapSelectionMode = null; // null | 'conquest' | 'raid' | 'castle'
 let rafId = 0;
 let lastTs = 0;
 
@@ -47,9 +48,9 @@ const fmtArmy = a => `${fmtUnit(a.soldiers, 'Soldier', 'Soldiers')} · ${fmtUnit
 // art style in use first, then the small 1986 set, then the figures. Holding on to them keeps them in memory.
 const PLATES = {
   hd: ['title.jpg', 'joust.jpg', 'siege.jpg', 'courtyard.jpg', 'sherwood.jpg', 'hearth.jpg', 'battle.jpg', 'battle_charge.jpg', 'coronation.jpg', 'hero_wilfred.jpg', 'hero_cedric.jpg', 'hero_geoffrey.jpg', 'hero_wolfric.jpg'],
-  amiga: ['splash2.png', 'char.png', 'sherwood.png', 'joust.png', 'charge.png', 'siege.png', 'sword2.png', 'love.png', 'battle.png', 'closing.png', 'sprites/joust_knight_amiga.png', 'sprites/sword_hero_amiga.png', 'sprites/sword_guard_amiga.png']
+  amiga: ['splash2.png', 'char.png', 'sherwood.png', 'joust.png', 'charge.png', 'siege.png', 'sword2.png', 'love.png', 'battle.png', 'closing.png']
 };
-const FIGURES = ['joust_rider.png', 'joust_horse.png', 'joust_horse_bare.png', 'joust_lance_hd.png', 'siege_engine.png', 'siege_arm.png', 'siege_boulder.png', 'duel_guard.png', 'duel_captain.png', 'duel_leg_back.png', 'duel_leg_front.png', 'duel_forearm.png', 'duel_sword.png', 'foot_a.webp', 'foot_b.webp', 'cav_lance.webp', 'cav_pair.webp', 'cav_front.webp'];
+const FIGURES = [...['joust_knight1', 'joust_knight2', 'joust_thrown', 'joust_bare', 'joust_rail', 'foot', 'host', 'horse', 'guard', 'captain', 'wilfred', 'cedric', 'geoffrey', 'wolfric', 'lead_wilfred', 'lead_cedric', 'lead_geoffrey', 'lead_wolfric'].map(n => `fig_${n}.webp`), 'joust_lance_hd.png', 'siege_engine.png', 'siege_arm.png', 'siege_boulder.png'];
 const held = new Map();
 function fetchAhead(folder, names) {
   return Promise.all(names.map(n => {
@@ -270,6 +271,7 @@ function closeModal() {
 function setArt(el, hd, amiga) {
   el.dataset.hd = hd; el.dataset.amiga = amiga;
   el.style.backgroundImage = `url('${artUrl(hd, amiga)}')`;
+  el.style.setProperty('--art', el.style.backgroundImage);
   el.classList.toggle('pixel', artMode === 'amiga');
 }
 
@@ -443,7 +445,8 @@ function openGallery() {
 // 2. SAXON HERO SELECTION
 // ==========================================
 let selectedHero = 0;
-let selectedDiff = 1;
+let selectedDiff = settings.played || state ? 1 : 0; // someone new starts on Easy
+const DIFFICULTY = ['Your rivals raise smaller armies and attack less often. Best for a first campaign.', 'The realm as it was in 1986.', 'Rich, aggressive barons with larger armies.'];
 
 function renderHeroSelect() {
   activeView = 'select';
@@ -464,9 +467,9 @@ function renderHeroSelect() {
         ${portrait(id, 'lord-portrait')}
         <h3>${l.name}</h3>
         <div class="lord-motto">“${h.motto}”</div>
-        <div class="stat-line"><span>Leadership</span>${fmt(l.leadership)}</div>
-        <div class="stat-line"><span>Jousting</span>${fmt(l.jousting)}</div>
-        <div class="stat-line"><span>Swordplay</span>${fmt(sw)}</div>
+        <div class="stat-line" title="Makes your whole army fight harder"><span>Leadership <i>battles</i></span>${fmt(l.leadership)}</div>
+        <div class="stat-line" title="Steadies your lance at Ashby"><span>Jousting <i>tournaments</i></span>${fmt(l.jousting)}</div>
+        <div class="stat-line" title="Strikes harder and survives longer in a raid"><span>Swordplay <i>night raids</i></span>${fmt(sw)}</div>
       </div>
     `;
   }).join('');
@@ -486,6 +489,7 @@ function renderHeroSelect() {
           <button class="small ${selectedDiff === 1 ? 'gold' : ''}" data-diff="1">Knight (Classic)</button>
           <button class="small ${selectedDiff === 2 ? 'gold' : ''}" data-diff="2">Lord of the Realm (Hard)</button>
         </div>
+        <p class="diff-note">${DIFFICULTY[selectedDiff]}</p>
         <div class="btn-row">
           <button class="gold" id="btnStartCamp">Claim Your Stronghold in Cumbria</button>
           <button id="btnBackTitle">Back to Title</button>
@@ -511,6 +515,7 @@ function renderHeroSelect() {
   });
   const begin = () => {
     sound.playHorn([62, 69, 74]);
+    settings.played = true; keepSettings();
     state = createNewGame(selectedHero, selectedDiff);
     state.artMode = artMode;
     saveGame(state);
@@ -543,8 +548,10 @@ function renderStrategy() {
   const p = getPlayer(state);
   const owned = getOwnedTerritories(state, state.heroId);
   const income = getMonthlyIncome(state, state.heroId);
-  const campCount = getTotalArmy(p.campaignArmy);
-  const campLoc = state.territories[p.campaignArmy.location].name;
+  const force = strikeForce(state), guard = homeGuard(state), camped = getTotalArmy(p.campaignArmy) > 0;
+  const home = state.territories[p.homeTerritory].name;
+  const normans = state.activeLordIds.map(id => state.lords[id]).filter(l => l.faction === 'norman'), fallen = normans.filter(l => !l.alive).length;
+  const advice = counsel();
 
   stage.innerHTML = `
     <div class="strategy-wrap">
@@ -552,6 +559,7 @@ function renderStrategy() {
         <div class="map-frame"></div>
         <div class="map-prompt" id="mapPrompt" hidden><span></span><button class="small" id="mapCancel">Cancel</button></div>
         <div class="shire-card" id="shireCard" hidden></div>
+        ${report ? `<div class="month-report" id="monthReport" role="status"><b>${report.title}</b>${report.lines.map(l => `<span>${l}</span>`).join('')}<button class="modal-close" aria-label="Close">×</button></div>` : ''}
       </div>
       <aside class="sidebar">
         <div class="lord-header">
@@ -564,26 +572,29 @@ function renderStrategy() {
         <div class="kpi-grid">
           <div class="kpi"><b>${p.gold}g</b><span>Treasury</span></div>
           <div class="kpi"><b>+${income}g</b><span>Monthly Tax</span></div>
-          <div class="kpi"><b>${owned.length}/18</b><span>Shires Held</span></div>
+          <div class="kpi"><b>${SKILL_LABEL(p.leadership)}</b><span>Leadership</span></div>
+        </div>
+        <div class="goal">
+          <span>To win the crown, hold <b>13 shires</b> or take all <b>3 Norman castles</b></span>
+          <div class="goal-row"><i class="goal-bar"><i style="width:${Math.min(100, owned.length / 13 * 100)}%"></i></i><b>${owned.length}/13</b><i class="goal-pips">${normans.map(l => `<i class="${l.alive ? '' : 'won'}">♜</i>`).join('')}</i><b>${fallen}/3</b></div>
         </div>
         <div class="army-box">
-          <b>Home Castle (${state.territories[p.homeTerritory].name}):</b>
-          ${fmtArmy(p.homeArmy)}<br/>
-          <b>Campaign Army (${campLoc}):</b>
-          ${campCount ? fmtArmy(p.campaignArmy) : '<i>Not yet mustered</i>'}
+          <b>Ready to march${camped ? ` (camped in ${state.territories[p.campaignArmy.location].name})` : ''}:</b> ${getTotalArmy(force) ? shortArmy(force) : '<i>nobody yet</i>'}<br/>
+          <b>Guarding ${home}:</b> ${shortArmy(guard)}
           ${state.robinRaidBoost ? '<br/><span style="color:#1b6127;font-weight:700">★ Robin’s Men Ready for Next Raid</span>' : ''}
           ${state.robinBattleBoost ? '<br/><span style="color:#1b6127;font-weight:700">★ Sherwood Archers Ready for Next Battle</span>' : ''}
         </div>
 
+        <button class="counsel" id="counsel"><small>Your steward advises</small>${advice.text}</button>
         <div class="orders-title">Your Orders, My Lord?</div>
         <div class="orders-grid">
-          <button class="gold" id="ordConquest">Seek Conquest</button>
-          <button id="ordBuild">Build Army</button>
-          <button id="ordRaid">Go Raiding</button>
-          <button id="ordTour">Tournament (${UNIT_COSTS.tournament}g)</button>
-          <button id="ordRobin">Sherwood (${state.robinFavors})</button>
-          <button id="ordRealm">Realm Ledger</button>
-          <button class="crimson wide" id="ordEndMonth">Advance to Next Month →</button>
+          <button class="gold" id="ordConquest">March<small>Take a shire · uses the month</small></button>
+          <button id="ordBuild">Build Army<small>Soldiers, knights, castles</small></button>
+          <button id="ordRaid">Go Raiding<small>Steal gold · uses the month</small></button>
+          <button id="ordTour" ${banished(state) ? 'disabled' : ''}>Tournament<small>${banished(state) ? `Banished for ${state.banishedUntil - state.turn} more ${state.banishedUntil - state.turn === 1 ? 'month' : 'months'}` : `${UNIT_COSTS.tournament}g · uses the month`}</small></button>
+          <button id="ordRobin">Sherwood<small>${state.robinFavors} ${state.robinFavors === 1 ? 'favour' : 'favours'} left</small></button>
+          <button id="ordRealm">Realm Ledger<small>Who holds what</small></button>
+          <button class="crimson wide" id="ordEndMonth">End the Month →<small>Rest your men and collect ${income}g</small></button>
         </div>
 
         <div class="orders-title" style="margin-top:12px">Royal Chronicle</div>
@@ -604,6 +615,10 @@ function renderStrategy() {
   mapController.hovered = -1;
   stage.querySelector('#mapCancel').onclick = () => { sound.playClick(); cancelSelection(); };
   updateShireCard(-1);
+  report = null;
+  const rep = stage.querySelector('#monthReport button');
+  if (rep) rep.onclick = () => rep.parentElement.remove();
+  stage.querySelector('#counsel').onclick = () => { sound.init(); sound.playClick(); cancelSelection(); advice.act(); };
 
   stage.querySelector('#ordConquest').onclick = () => { sound.init(); sound.playClick(); cancelSelection(); openCampaignOrders(); };
   stage.querySelector('#ordBuild').onclick = () => { sound.init(); sound.playClick(); cancelSelection(); openBuildArmy(); };
@@ -629,6 +644,40 @@ function cancelSelection() {
   if (el) el.hidden = true;
 }
 
+const shortArmy = a => [[a.soldiers, 'soldier'], [a.knights, 'knight'], [a.catapults, 'catapult']].filter(([n]) => n > 0).map(([n, w]) => fmtUnit(n, w, `${w}s`)).join(', ') || 'nobody';
+
+// What is happening this month, shown over the map until the next order.
+let report = null, deeds = [];
+
+// One plain sentence about how taking this shire would go.
+function verdict(o, t) {
+  if (!getTotalArmy(o.force)) return { tone: 'poor', text: 'You have no men to send. Build an army first.' };
+  const n = getTotalArmy(o.force);
+  if (o.yields) return { tone: 'good', text: `Yields without a fight: ${o.need} men are enough and you have ${n}.` };
+  const robin = state.robinBattleBoost ? ' (with Robin’s archers)' : '';
+  if (t.castle) return { tone: o.tone, text: `${o.walled.word} against the walls${o.tone !== o.walled.tone ? `. ${o.word} once your catapults break them` : ''}${robin}.` };
+  const short = o.need - n;
+  return { tone: o.tone, text: `${o.word}${robin}.${o.free && short <= 12 ? ` With ${short} more ${short === 1 ? 'man' : 'men'} they would yield without a fight.` : ''}` };
+}
+
+// The orders you can give about one shire, best first.
+function shireOrders(t, o) {
+  const p = getPlayer(state), mine = t.owner === state.heroId, n = getTotalArmy(o.force), list = [];
+  if (mine) {
+    if (t.homeCastleOf === state.heroId) list.push({ label: 'Build Army', cls: 'gold', act: openBuildArmy });
+    if (o.reach && n) list.push({ label: t.homeCastleOf === state.heroId ? 'March Home' : 'Camp Army Here', act: () => marchOn(t.id) });
+    if (!t.castle) list.push({ label: `Build Castle (${UNIT_COSTS.castle}g)`, off: p.gold < UNIT_COSTS.castle, act: () => buildCastle(t) });
+    return list;
+  }
+  if (o.reach) {
+    if (!n) list.push({ label: 'Build Army', cls: 'gold', act: openBuildArmy });
+    else if (t.castle && !o.force.catapults) list.push({ label: `Needs a Catapult (${UNIT_COSTS.catapults}g)`, off: p.gold < UNIT_COSTS.catapults, act: () => buyCatapult(t.id) });
+    else list.push({ label: o.yields ? 'March In' : t.castle ? 'Lay Siege' : 'Attack', cls: o.yields || o.tone === 'good' ? 'gold' : '', act: () => marchOn(t.id) });
+  }
+  if (t.castle && t.owner !== null) list.push({ label: 'Raid by Night', cls: mapSelectionMode === 'raid' ? 'gold' : '', act: () => raid(t) });
+  return list;
+}
+
 function updateShireCard(hovered) {
   const el = document.getElementById('shireCard');
   if (!el || !state) return;
@@ -636,14 +685,42 @@ function updateShireCard(hovered) {
   const t = state.territories[id];
   el.hidden = !t;
   if (!t) return;
-  const owner = t.owner === null ? null : state.lords[t.owner], g = getGarrisonForTerritory(state, id);
+  const mine = t.owner === state.heroId, owner = t.owner === null ? null : state.lords[t.owner], o = outlook(state, id), g = o.foe;
   const lady = owner?.captiveLady && owner.homeTerritory === id ? CAPTIVE_LADIES.find(l => l.id === owner.captiveLady) : null;
+  const v = mine ? null : o.reach ? verdict(o, t) : { tone: 'far', text: 'Too far to march: it touches none of your land.' };
+  const orders = mapSelectionMode === 'castle' ? [] : shireOrders(t, o), chosen = id === state.selectedTerritory;
+  // It opens in the empty corner over Scotland, and steps across when it would cover the shire it describes.
+  if (mapController?.canvas) {
+    const [x, y] = mapController._xy(t.center), box = mapController.canvas.getBoundingClientRect();
+    el.classList.toggle('aside', x > box.width * 0.52 && y < box.height * 0.45);
+  }
   el.style.borderTopColor = owner ? owner.color : '#8a6a3c';
   el.innerHTML = `
     <b>${t.name}${t.castle ? ' Castle' : ''}</b>
-    <span>${owner ? (owner.id === state.heroId ? 'Yours' : `Held by ${owner.name}`) : 'Unclaimed'}</span>
-    <span>Tax ${t.income}g a month · ${fmtUnit(g.soldiers, 'soldier', 'soldiers')}, ${fmtUnit(g.knights, 'knight', 'knights')}${g.catapults ? `, ${fmtUnit(g.catapults, 'catapult', 'catapults')}` : ''}</span>
-    ${lady ? `<span class="lady">♥ ${lady.name} is held here</span>` : ''}`;
+    <span>${owner ? (mine ? 'Yours' : `Held by ${owner.name}${t.homeCastleOf === owner.id ? ` · ${owner.gold}g in the vault` : ''}`) : 'Unclaimed'}</span>
+    <span>Tax ${t.income}g a month · ${mine ? 'held by' : 'defended by'} ${shortArmy(g)}${t.castle ? ` · walls ${t.wallIntegrity}%` : ''}</span>
+    ${lady ? `<span class="lady">♥ ${lady.name} is held here</span>` : ''}
+    ${v ? `<span class="verdict ${v.tone}">${v.text}</span>` : ''}
+    ${chosen ? `<div class="card-orders">${orders.map((x, i) => `<button class="small ${x.cls || ''}" data-order="${i}" ${x.off ? 'disabled' : ''}>${x.label}</button>`).join('')}</div>` : orders.length ? '<span class="hint">Click for orders</span>' : ''}`;
+  el.querySelectorAll('[data-order]').forEach(b => { b.onclick = () => { sound.init(); sound.playClick(); orders[b.dataset.order].act(); }; });
+}
+
+// The single most useful thing to do now, and the button does it.
+function counsel() {
+  const p = getPlayer(state), show = id => () => { state.selectedTerritory = id; mapController.setHighlights([id]); updateShireCard(-1); };
+  const looks = getValidConquestTargets(state).filter(id => state.territories[id].owner !== state.heroId)
+    .map(id => ({ t: state.territories[id], o: outlook(state, id) })).sort((a, b) => b.t.income - a.t.income);
+  const men = getTotalArmy(strikeForce(state)), tax = t => `+${t.income}g a month`;
+  const free = looks.find(x => x.o.yields);
+  if (free) return { text: `${free.t.name} will yield to you without a fight (${tax(free.t)}).`, act: show(free.t.id) };
+  const near = looks.filter(x => x.o.free).map(x => ({ ...x, short: x.o.need - men })).sort((a, b) => a.short - b.short)[0];
+  if (near && near.short <= p.gold) return { text: `${near.short} more ${near.short === 1 ? 'soldier' : 'soldiers'} and ${near.t.name} will yield without a fight.`, act: openBuildArmy };
+  const sure = looks.find(x => men && x.o.tone === 'good' && (!x.t.castle || (x.o.force.catapults && x.o.ratio > 1.3)));
+  if (sure) return { text: `You are strong enough to take ${sure.t.name}${sure.t.castle ? ' Castle' : ''} (${tax(sure.t)}).`, act: show(sure.t.id) };
+  if (p.gold >= 10) return { text: `You have ${p.gold}g. Spend it on soldiers before your rivals do.`, act: openBuildArmy };
+  const rich = state.activeLordIds.map(id => state.lords[id]).filter(l => l.id !== state.heroId && l.alive && l.gold >= 14).sort((a, b) => b.gold - a.gold)[0];
+  if (rich) return { text: `Short of gold? There is ${rich.gold}g in the vault at ${state.territories[rich.homeTerritory].name} Castle. Raid it by night.`, act: show(rich.homeTerritory) };
+  return { text: 'Rest your men. End the month and gather your taxes.', act: () => document.getElementById('ordEndMonth').focus() };
 }
 
 function refreshSidebar() {
@@ -653,6 +730,7 @@ function refreshSidebar() {
 function logEvent(msg) {
   state.chronicle.unshift(msg);
   state.chronicle = state.chronicle.slice(0, 32);
+  deeds.push(msg);
   saveGame(state);
 }
 
@@ -671,100 +749,92 @@ function onTerritoryClicked(terrId) {
     if (t.castle) {
       showToast('That shire already has a fortress!'); return;
     }
-    if (p.gold < UNIT_COSTS.castle) {
-      cancelSelection();
-      showToast(`A castle costs ${UNIT_COSTS.castle} gold and you have ${p.gold}.`); return;
-    }
-    p.gold -= UNIT_COSTS.castle;
-    t.castle = true;
-    t.wallIntegrity = 100;
-    t.garrison.knights = Math.max(t.garrison.knights, 2);
-    sound.playGold();
-    logEvent(`Erected a mighty stone fortress in ${t.name} for ${UNIT_COSTS.castle} gold.`);
-    cancelSelection();
-    refreshSidebar();
+    buildCastle(t);
+    return;
+  }
+}
+
+function buildCastle(t) {
+  const p = getPlayer(state);
+  cancelSelection();
+  if (p.gold < UNIT_COSTS.castle) { showToast(`A castle costs ${UNIT_COSTS.castle} gold and you have ${p.gold}.`); return; }
+  p.gold -= UNIT_COSTS.castle;
+  t.castle = true;
+  t.wallIntegrity = 100;
+  t.garrison.knights = Math.max(t.garrison.knights, 2);
+  sound.playGold();
+  logEvent(`Erected a mighty stone fortress in ${t.name} for ${UNIT_COSTS.castle} gold.`);
+  refreshSidebar();
+}
+
+function buyCatapult(target) {
+  const p = getPlayer(state);
+  if (p.gold < UNIT_COSTS.catapults) return;
+  p.gold -= UNIT_COSTS.catapults;
+  p.homeArmy.catapults++;
+  sound.playGold();
+  logEvent('A catapult was built for your army.');
+  state.selectedTerritory = target;
+  refreshSidebar();
+}
+
+function raid(t) {
+  const p = getPlayer(state), targetLord = state.lords[t.owner];
+  cancelSelection();
+  const hasLady = !!targetLord.captiveLady && targetLord.homeTerritory === t.id;
+  const robinHelp = state.robinRaidBoost;
+  state.robinRaidBoost = false;
+  beginFight({ kind: 'raid', territoryId: t.id, hasLady }, done => startSwordfight(p, targetLord, t.name, robinHelp, hasLady, done));
+}
+
+function marchOn(terrId) {
+  const p = getPlayer(state), t = state.territories[terrId];
+  if (!getValidConquestTargets(state).includes(terrId) || !getTotalArmy(strikeForce(state))) return;
+  cancelSelection();
+  const o = outlook(state, terrId);
+  if (t.castle && t.owner !== state.heroId && !o.force.catapults) return;
+  commitMuster(state);
+
+  // Back home the army joins the castle guard
+  if (terrId === p.homeTerritory) {
+    p.homeArmy = addArmies(p.homeArmy, p.campaignArmy);
+    p.campaignArmy = { soldiers: 0, knights: 0, catapults: 0, location: p.homeTerritory };
+    logEvent('Your army returned safely to your home stronghold.');
+    endPlayerTurn();
     return;
   }
 
-  if (mapSelectionMode === 'raid') {
-    if (!t.castle || t.owner === null || t.owner === state.heroId) {
-      showToast('Select an enemy lord’s castle to raid!'); return;
-    }
-    cancelSelection();
-    const targetLord = state.lords[t.owner];
-    const hasLady = targetLord.captiveLady && targetLord.homeTerritory === t.id;
-    const robinHelp = state.robinRaidBoost;
-    state.robinRaidBoost = false;
-    beginFight({ kind: 'raid', territoryId: t.id, hasLady }, done => startSwordfight(p, targetLord, t.name, robinHelp, hasLady, done));
+  if (t.owner === state.heroId) {
+    p.campaignArmy.location = terrId;
+    logEvent(`Your army marched to ${t.name}.`);
+    endPlayerTurn();
     return;
   }
 
-  if (mapSelectionMode === 'conquest') {
-    const valid = getValidConquestTargets(state);
-    if (!valid.includes(terrId)) {
-      showToast('You can move your campaign army into neighbouring territories only!'); return;
-    }
-    cancelSelection();
-
-    // Returning home merges campaign army back into Home Garrison
-    if (terrId === p.homeTerritory) {
-      p.homeArmy.soldiers += p.campaignArmy.soldiers;
-      p.homeArmy.knights += p.campaignArmy.knights;
-      p.homeArmy.catapults += p.campaignArmy.catapults;
-      p.campaignArmy = { soldiers: 0, knights: 0, catapults: 0, location: p.homeTerritory };
-      logEvent('Campaign army returned safely to your home stronghold.');
-      endPlayerTurn();
-      return;
-    }
-
-    // Marching into another of your own shires
-    if (t.owner === state.heroId) {
-      p.campaignArmy.location = terrId;
-      logEvent(`Campaign army marched to ${t.name}.`);
-      endPlayerTurn();
-      return;
-    }
-
-    // Enemy Castle -> Requires at least 1 Catapult!
-    if (t.castle) {
-      if (p.campaignArmy.catapults <= 0) {
-        showModal({
-          title: 'Catapults Required!',
-          kicker: 'Siege Warfare',
-          bodyHtml: `<p><b>You need catapults to attack castles!</b> Recruit a Catapult (15g) in <b>Build Army</b> and assign it to your Campaign Army before laying siege to ${t.name} Castle.</p>`,
-          buttons: [{ label: 'Understood', cls: 'gold' }]
-        });
-        return;
-      }
-      const enemyLord = t.owner === null ? null : state.lords[t.owner];
-      const defLord = enemyLord || levyOf(t); // a castle can stand unclaimed after its lord is stripped of it
-      const gar = getGarrisonForTerritory(state, terrId);
-      beginFight({ kind: 'siege', territoryId: t.id }, done => startSiege(p, t.name, defLord, p.campaignArmy, gar, t.wallIntegrity, done));
-      return;
-    }
-
-    // Unclaimed territory with light militia OR Rival field territory
-    const gar = getGarrisonForTerritory(state, terrId);
-    const enemyLord = t.owner !== null ? state.lords[t.owner] : null;
-    if (t.owner === null && getTotalArmy(p.campaignArmy) >= gar.soldiers * 1.5) {
-      // Swift bloodless conquest of unclaimed shire!
-      t.owner = state.heroId;
-      p.campaignArmy.location = terrId;
-      p.campaignArmy.soldiers = Math.max(Math.min(1, p.campaignArmy.soldiers), p.campaignArmy.soldiers - Math.max(1, Math.floor(t.vassals * 0.4)));
-      sound.playHorn([62, 69, 74]);
-      logEvent(`Claimed ${t.name} for the Saxon banner! (+${t.income} gold/month)`);
-      endPlayerTurn();
-      return;
-    }
-
-    const boost = state.robinBattleBoost;
-    state.robinBattleBoost = false;
-    const foe = enemyLord || levyOf(t);
-    beginFight({ kind: 'battle', territoryId: t.id, wasSiege: false }, done => startBattle(
-      t.name, p, foe.name, foe.color, foe.leadership,
-      p.campaignArmy, gar, { mode: 'field', robinBoost: boost }, done
-    ));
+  const enemyLord = t.owner === null ? null : state.lords[t.owner], foe = enemyLord || levyOf(t); // a castle can stand unclaimed after its lord is stripped of it
+  if (t.castle) {
+    beginFight({ kind: 'siege', territoryId: t.id }, done => startSiege(p, t.name, foe, p.campaignArmy, o.foe, t.wallIntegrity, done));
+    return;
   }
+
+  if (o.yields) {
+    const left = Math.min(p.campaignArmy.soldiers, Math.max(1, Math.floor(t.vassals * 0.4)));
+    t.owner = state.heroId;
+    p.campaignArmy.location = terrId;
+    p.campaignArmy.soldiers -= left;
+    if (!getTotalArmy(p.campaignArmy)) p.campaignArmy.location = p.homeTerritory;
+    sound.playHorn([62, 69, 74]);
+    logEvent(`${t.name} yielded without a fight! (+${t.income}g a month. ${fmtUnit(left, 'soldier', 'soldiers')} stayed to keep order.)`);
+    endPlayerTurn();
+    return;
+  }
+
+  const boost = state.robinBattleBoost;
+  state.robinBattleBoost = false;
+  beginFight({ kind: 'battle', territoryId: t.id, wasSiege: false }, done => startBattle(
+    t.name, p, foe.name, foe.color, foe.leadership,
+    p.campaignArmy, o.foe, { mode: 'field', robinBoost: boost }, done
+  ));
 }
 
 // The men who hold a shire no lord has claimed.
@@ -790,39 +860,40 @@ function openBuildArmy() {
     const canCastle = p.gold >= UNIT_COSTS.castle && unfortified.length > 0;
     const castleHint = unfortified.length === 0 ? 'All owned shires already have castles' : p.gold < UNIT_COSTS.castle ? 'Requires 20 gold' : `Fortify ${unfortified.map(t => t.name).slice(0, 2).join(' or ')}`;
     showModal({
-      title: 'Buy Items For Your Army',
-      kicker: `Treasury: ${p.gold} Gold · Home Castle (${state.territories[p.homeTerritory].name})`,
+      title: 'Build Your Army',
+      kicker: `Treasury: ${p.gold} gold · Buying does not use up the month`,
       dismissible: true,
       bodyHtml: `
         <div class="shop-row">
-          <div><b>Soldiers</b> (${UNIT_COSTS.soldiers}g) · Home: <b>${p.homeArmy.soldiers}</b></div>
+          <div><b>Soldiers</b> · You have <b>${p.homeArmy.soldiers + p.campaignArmy.soldiers}</b><br/><small>The bulk of any army</small></div>
           <div class="qty">
             <button class="small gold" id="buyS1" ${p.gold < 1 ? 'disabled' : ''}>+1 (1g)</button>
             <button class="small gold" id="buyS5" ${p.gold < 5 ? 'disabled' : ''}>+5 (5g)</button>
             <button class="small gold" id="buyS10" ${p.gold < 10 ? 'disabled' : ''}>+10 (10g)</button>
+            <button class="small gold" id="buySA" ${p.gold < 1 ? 'disabled' : ''}>All (${p.gold}g)</button>
           </div>
         </div>
         <div class="shop-row">
-          <div><b>Knights</b> (${UNIT_COSTS.knights}g) · Home: <b>${p.homeArmy.knights}</b></div>
+          <div><b>Knights</b> · You have <b>${p.homeArmy.knights + p.campaignArmy.knights}</b><br/><small>Each fights like seven soldiers</small></div>
           <div class="qty">
             <button class="small gold" id="buyK1" ${p.gold < 8 ? 'disabled' : ''}>+1 (8g)</button>
           </div>
         </div>
         <div class="shop-row">
-          <div><b>Catapults</b> (${UNIT_COSTS.catapults}g) · Home: <b>${p.homeArmy.catapults}</b></div>
+          <div><b>Catapults</b> · You have <b>${p.homeArmy.catapults + p.campaignArmy.catapults}</b><br/><small>You need one to attack a castle</small></div>
           <div class="qty">
             <button class="small gold" id="buyC1" ${p.gold < 15 ? 'disabled' : ''}>+1 (15g)</button>
           </div>
         </div>
         <div class="shop-row">
-          <div><b>Build Stone Castle</b> (${UNIT_COSTS.castle}g)<br/><small style="color:#6e4a25;font-weight:600">${castleHint}</small></div>
+          <div><b>Build Stone Castle</b> (${UNIT_COSTS.castle}g)<br/><small>${castleHint}</small></div>
           <div class="qty">
             <button class="small gold" id="buyFort" ${canCastle ? '' : 'disabled'}>Build (20g)</button>
           </div>
         </div>
       `,
       buttons: [
-        { label: 'Muster Campaign Army →', cls: 'gold', onClick: () => openCampaignOrders() },
+        { label: 'Choose Where to March →', cls: 'gold', onClick: () => chooseMarch() },
         { label: 'Done' }
       ],
       onClose: () => { saveGame(state); refreshSidebar(); }
@@ -836,6 +907,7 @@ function openBuildArmy() {
     stage.querySelector('#buyS1').onclick = () => buy('soldiers', 1, 1);
     stage.querySelector('#buyS5').onclick = () => buy('soldiers', 5, 5);
     stage.querySelector('#buyS10').onclick = () => buy('soldiers', 10, 10);
+    stage.querySelector('#buySA').onclick = () => buy('soldiers', p.gold, p.gold);
     stage.querySelector('#buyK1').onclick = () => buy('knights', 1, 8);
     stage.querySelector('#buyC1').onclick = () => buy('catapults', 1, 15);
     const bf = stage.querySelector('#buyFort');
@@ -850,83 +922,48 @@ function openBuildArmy() {
   renderShop();
 }
 
-// --- CAMPAIGN ARMY DEPLOYMENT & MARCH ---
+// --- MARCHING ---
+function chooseMarch() {
+  if (!getTotalArmy(strikeForce(state))) { openCampaignOrders(); return; }
+  sound.preload('siege');
+  sound.preload('battle');
+  const ids = getValidConquestTargets(state).filter(id => state.territories[id].owner !== state.heroId);
+  selectOnMap('conquest', ids, 'Pick a glowing shire to see your chances');
+}
+
 function openCampaignOrders() {
-  const p = getPlayer(state);
-  const atHome = p.campaignArmy.location === p.homeTerritory || getTotalArmy(p.campaignArmy) === 0;
-  if (atHome) p.campaignArmy.location = p.homeTerritory;
-
-  const renderMuster = () => {
-    const canMarch = getTotalArmy(p.campaignArmy) > 0;
+  const p = getPlayer(state), home = state.territories[p.homeTerritory].name;
+  const render = () => {
+    const force = strikeForce(state), guard = homeGuard(state);
+    const row = (u, name, step) => `
+        <div class="shop-row">
+          <div><b>${name}</b> · Marching: <b>${force[u]}</b> · Guarding ${home}: <b>${guard[u]}</b></div>
+          <div class="qty">
+            <button class="small" data-u="${u}" data-d="${step}" ${guard[u] ? '' : 'disabled'}>March +${step}</button>
+            <button class="small" data-u="${u}" data-d="${-step}" ${force[u] ? '' : 'disabled'}>Guard +${step}</button>
+          </div>
+        </div>`;
     showModal({
-      title: 'Campaign Army Orders',
-      kicker: `Current Location: ${state.territories[p.campaignArmy.location].name}`,
-      bodyHtml: atHome ? `
-        <p style="font-size:13.5px">Transfer men between your Home Castle garrison and your Campaign Army, then send them forth to conquer neighbouring shires!</p>
-        <div class="shop-row">
-          <div><b>Soldiers</b> · Home: <b>${p.homeArmy.soldiers}</b> | Campaign: <b>${p.campaignArmy.soldiers}</b></div>
-          <div class="qty">
-            <button class="small" id="mSOut">+5 →</button>
-            <button class="small" id="mSAll">All →</button>
-            <button class="small" id="mSIn">← −5</button>
-          </div>
-        </div>
-        <div class="shop-row">
-          <div><b>Knights</b> · Home: <b>${p.homeArmy.knights}</b> | Campaign: <b>${p.campaignArmy.knights}</b></div>
-          <div class="qty">
-            <button class="small" id="mKOut">+1 →</button>
-            <button class="small" id="mKIn">← −1</button>
-          </div>
-        </div>
-        <div class="shop-row">
-          <div><b>Catapults</b> · Home: <b>${p.homeArmy.catapults}</b> | Campaign: <b>${p.campaignArmy.catapults}</b></div>
-          <div class="qty">
-            <button class="small" id="mCOut">+1 →</button>
-            <button class="small" id="mCIn">← −1</button>
-          </div>
-        </div>
-      ` : `
-        <p>Your Campaign Army is encamped in <b>${state.territories[p.campaignArmy.location].name}</b> with <b>${p.campaignArmy.soldiers} Soldiers, ${p.campaignArmy.knights} Knights, and ${p.campaignArmy.catapults} Catapults</b>.</p>
-        <p style="font-size:13.5px">March into any adjacent shire to claim lands, fight battles, lay siege to Norman fortresses, or return home to reinforce.</p>
-      `,
+      title: 'March to War',
+      kicker: getTotalArmy(p.campaignArmy) ? `Your army is camped in ${state.territories[p.campaignArmy.location].name}` : `Your army is at ${home}`,
+      dismissible: true,
+      bodyHtml: `<p style="font-size:13.5px">Everyone not guarding ${home} marches together. They can strike any shire that touches your land.</p>
+        ${row('soldiers', 'Soldiers', 5)}${row('knights', 'Knights', 1)}${row('catapults', 'Catapults', 1)}`,
       buttons: [
-        ...(canMarch ? [{
-          label: 'Send Forth Campaign Army →',
-          cls: 'gold',
-          onClick: () => {
-            saveGame(state);
-            refreshSidebar();
-            const targets = getValidConquestTargets(state);
-            sound.preload('siege');
-            sound.preload('battle');
-            selectOnMap('conquest', targets, 'Choose a highlighted shire to march to or attack');
-          }
-        }] : []),
-        { label: 'Back to Map', onClick: () => { saveGame(state); refreshSidebar(); } }
-      ]
+        ...(getTotalArmy(force) ? [{ label: 'Choose Where to March →', cls: 'gold', onClick: () => { refreshSidebar(); chooseMarch(); } }] : [{ label: 'Build Army', cls: 'gold', onClick: () => { refreshSidebar(); openBuildArmy(); } }]),
+        { label: 'Back to Map', onClick: refreshSidebar }
+      ],
+      onClose: () => saveGame(state)
     });
-
-    if (atHome) {
-      const move = (u, delta) => {
-        if (delta > 0) {
-          const take = Math.min(p.homeArmy[u], delta);
-          p.homeArmy[u] -= take; p.campaignArmy[u] += take;
-        } else {
-          const ret = Math.min(p.campaignArmy[u], -delta);
-          p.campaignArmy[u] -= ret; p.homeArmy[u] += ret;
-        }
-        sound.playClick(); renderMuster();
+    stage.querySelectorAll('[data-u]').forEach(b => {
+      b.onclick = () => {
+        const u = b.dataset.u, all = guard[u] + force[u];
+        p.guard = { ...guard, [u]: Math.max(0, Math.min(all, guard[u] - Number(b.dataset.d))) };
+        sound.playClick(); modalOnClose = null; render();
       };
-      stage.querySelector('#mSOut').onclick = () => move('soldiers', 5);
-      stage.querySelector('#mSAll').onclick = () => move('soldiers', Math.max(0, p.homeArmy.soldiers - 4));
-      stage.querySelector('#mSIn').onclick = () => move('soldiers', -5);
-      stage.querySelector('#mKOut').onclick = () => move('knights', 1);
-      stage.querySelector('#mKIn').onclick = () => move('knights', -1);
-      stage.querySelector('#mCOut').onclick = () => move('catapults', 1);
-      stage.querySelector('#mCIn').onclick = () => move('catapults', -1);
-    }
+    });
   };
-  renderMuster();
+  render();
 }
 
 function handleSiegeOutcome(t, enemyLord, siegeRes) {
@@ -947,7 +984,8 @@ function handleSiegeOutcome(t, enemyLord, siegeRes) {
 
 function handleConquestOutcome(terr, enemyLord, wasSiege, res) {
   spendMonth();
-  const p = getPlayer(state);
+  const p = getPlayer(state), sent = p.campaignArmy, foeBefore = getTotalArmy(getGarrisonForTerritory(state, terr.id));
+  const fell = getTotalArmy(sent) - getTotalArmy(res.playerArmy), toll = fell > 0 ? `You lost ${fmtUnit(fell, 'man', 'men')}.` : 'You did not lose a man.';
   p.campaignArmy = { ...res.playerArmy, location: p.campaignArmy.location };
 
   if (res.won) {
@@ -1000,12 +1038,14 @@ function handleConquestOutcome(terr, enemyLord, wasSiege, res) {
     showModal({
       title: `Victory at ${terr.name}!`,
       kicker: wasSiege ? 'Fortress Captured' : 'Territory Conquered',
-      bodyHtml: `<p>${terr.name} now flies your Saxon banner (+${terr.income}g/month).${extra}</p><p>Surviving Campaign Army: <b>${fmtArmy(p.campaignArmy)}</b>.</p>`,
+      bodyHtml: `<p>${terr.name} now flies your Saxon banner (+${terr.income}g/month).${extra}</p><p>${toll} Your army is now <b>${shortArmy(p.campaignArmy)}</b>.</p>`,
       sceneHd: wasSiege ? 'siege.jpg' : 'battle.jpg', sceneAmiga: wasSiege ? 'siege.png' : 'battle.png',
       buttons: [{ label: 'Continue Campaign', cls: 'gold', onClick: () => endPlayerTurn() }]
     });
   } else {
     // Lost or retreated -> survivors fall back home
+    const back = getTotalArmy(res.playerArmy) ? `<b>${shortArmy(res.playerArmy)}</b> made it home.` : 'Not one of them came home.';
+    const slain = foeBefore - getTotalArmy(res.enemyArmy), left = getTotalArmy(res.enemyArmy);
     p.homeArmy = addArmies(p.homeArmy, p.campaignArmy);
     p.campaignArmy = { soldiers: 0, knights: 0, catapults: 0, location: p.homeTerritory };
     setGarrisonForTerritory(state, terr.id, res.enemyArmy);
@@ -1013,7 +1053,7 @@ function handleConquestOutcome(terr, enemyLord, wasSiege, res) {
     showModal({
       title: res.retreated ? 'Orderly Retreat' : 'Battle Lost',
       kicker: terr.name,
-      bodyHtml: `<p>${res.retreated ? 'Your surviving men retreated safely to your home castle.' : 'Your campaign host was shattered and the survivors returned home.'}</p>`,
+      bodyHtml: `<p>${toll} ${back}</p><p>${slain > 0 ? `They lost ${fmtUnit(slain, 'man', 'men')} too, and ` : ''}${left} still hold ${terr.name}.${slain > 0 ? ' Strike again soon, before they recover.' : ''}</p>`,
       buttons: [{ label: 'Return to Map', cls: 'gold', onClick: () => endPlayerTurn() }]
     });
   }
@@ -1022,9 +1062,9 @@ function handleConquestOutcome(terr, enemyLord, wasSiege, res) {
 // --- RAIDING & RESCUE ---
 function beginRaidSelection() {
   const targets = state.territories.filter(t => t.castle && t.owner !== null && t.owner !== state.heroId).map(t => t.id);
-  if (!targets.length) { showToast('No enemy castles remain to raid!'); return; }
+  if (!targets.length) { showToast('No rival castles remain to raid!'); return; }
   sound.preload('swords');
-  selectOnMap('raid', targets, 'Choose an enemy castle to raid by night');
+  selectOnMap('raid', targets, 'Pick a rival’s castle to rob by night');
 }
 
 function handleRaidOutcome(targetLord, terr, hasLady, res) {
@@ -1085,6 +1125,7 @@ function handleRaidOutcome(targetLord, terr, hasLady, res) {
 function openTournamentSetup(hostId) {
   sound.preload('tour');
   const p = getPlayer(state);
+  if (banished(state)) { state.pendingAction = null; showToast('You are banished from Ashby for striking a horse. The heralds will not let you ride.'); return; }
   if (hostId === null) {
     if (p.gold < UNIT_COSTS.tournament) {
       showToast(`You don't have enough treasure (${UNIT_COSTS.tournament}g) to host a tournament at Ashby!`);
@@ -1161,17 +1202,16 @@ function handleJoustOutcome(opp, stakes, oppShireId, myShireId, res) {
   spendMonth();
   const p = getPlayer(state);
   if (res.result === 'disgraced') {
-    // Authentic 1986 horse-kill banishment penalty: lose spare non-home lands!
-    let lost = 0;
-    for (const t of getOwnedTerritories(state, state.heroId)) {
-      if (t.homeCastleOf !== state.heroId) { t.owner = null; lost++; }
-    }
-    const recalled = recallStrandedArmy(state);
-    logEvent(`DISGRACED AT ASHBY! Struck ${opp.name}'s charger and lost ${lost} spare ${lost === 1 ? 'shire' : 'shires'}!`);
+    // 1986 stripped you of everything for this. Here the first time is a warning that costs one shire.
+    const { again, lost, recalled } = disgrace(state), names = lost.map(t => t.name).join(', ');
+    logEvent(`DISGRACED AT ASHBY! Struck ${opp.name}’s charger${lost.length ? ` and forfeited ${names}` : ''}.`);
+    const marched = recalled ? ' Your army has marched home.' : '';
     showModal({
-      title: 'Banished in Disgrace!',
+      title: again ? 'Banished in Disgrace!' : 'You Struck His Horse!',
       kicker: 'Chivalry Broken',
-      bodyHtml: `<p>It is a black day for those who bear your name. Having killed a knight’s horse in the lists, you are banished from Ashby and stripped of ${lost} outer ${lost === 1 ? 'shire' : 'shires'}.${recalled ? ' Your campaign army has marched home.' : ''}</p>`,
+      bodyHtml: again
+        ? `<p>A second horse struck down. You are <b>banished from Ashby for six months</b>${lost.length ? ` and stripped of <b>${names}</b>` : ''}.${marched}</p>`
+        : `<p>To strike a knight’s horse is the worst crime in the lists.${lost.length ? ` You forfeit <b>${names}</b>.` : ' You have no outer shire to forfeit, so you are let off with your shame.'}${marched}</p><p>Keep your lance up, on his shield. <b>Do it again and you will be banished</b> and lose every outer shire.</p>`,
       buttons: [{ label: 'Return in Shame', cls: 'crimson', onClick: () => endPlayerTurn() }]
     });
     return;
@@ -1307,7 +1347,10 @@ function endPlayerTurn() {
   if (check.ended) { renderEnding(check); return; }
 
   settle();
-  const { incomingAttack, tournamentInvite } = advanceMonth(state);
+  const { events, incomingAttack, tournamentInvite } = advanceMonth(state);
+  const news = [...deeds, ...events].map(e => e.replace(/^\w+ \d{4}: /, ''));
+  deeds = [];
+  report = { title: `${MONTHS[state.month]} ${state.year}`, lines: news.length > 6 ? [...news.slice(0, 6), `…and ${news.length - 6} more in the Royal Chronicle`] : news };
 
   renderStrategy();
   if (incomingAttack) { openInvasion(state.pendingAction); return; }
@@ -1334,11 +1377,13 @@ function openInvasion(attack) {
       buttons: [{ label: 'Return to Map', cls: 'gold' }]
     });
   };
+  const home = terr.homeCastleOf === state.heroId, robin = state.robinBattleBoost || !!attack.stand?.robinBoost;
   if (attack.stand?.res) { settled(attack.stand.res); return; } // the page was closed as the last man fell
+  const odds = chances(defenders, p.leadership, terr.castle ? terr.wallIntegrity : 0, attack.army, atk.leadership, 0, robin);
   showModal({
     title: `${terr.name} Under Attack!`,
     kicker: 'Norman Invasion',
-    bodyHtml: `<p><b>${atk.name}</b> marches on <b>${terr.name}</b> with <b>${fmtArmy(attack.army)}</b>.</p><p>You have <b>${fmtArmy(defenders)}</b> to hold it${terr.castle ? ', and castle walls to stand behind' : ''}.</p>`,
+    bodyHtml: `<p><b>${atk.name}</b> marches on <b>${terr.name}</b> with <b>${fmtArmy(attack.army)}</b>.</p><p>You have <b>${fmtArmy(defenders)}</b> to hold it${terr.castle ? ', and castle walls to stand behind' : ''}.</p><p class="verdict ${odds.tone}">${odds.word}${robin ? ' (with Robin’s archers)' : ''}.${home ? ' If this castle falls, your campaign is over.' : ''}</p>`,
     buttons: [{
       label: 'Defend the Shire →',
       cls: 'crimson',
@@ -1349,14 +1394,15 @@ function openInvasion(attack) {
           { mode: terr.castle ? 'defend' : 'field', wall: terr.castle ? terr.wallIntegrity : 0, robinBoost, lastStand: terr.homeCastleOf === state.heroId }, settled);
         recordFight();
       }
-    }]
+    }, ...(home || attack.stand ? [] : [{ label: 'Yield and Save the Men', onClick: () => settled({ won: false, retreated: true, playerArmy: { ...defenders }, enemyArmy: { ...attack.army } }) }])]
   });
 }
 
 // ==========================================
 // 4. ACTION MINI-GAME LAUNCHERS
 // ==========================================
-function mountActionStage(controlsHtml, sceneHd, sceneAmiga) {
+// card: what the scene is, shown over its first moments and then gone. The fight does not wait for it.
+function mountActionStage(controlsHtml, sceneHd, sceneAmiga, card) {
   settle();
   activeView = 'action';
   mapController = null;
@@ -1368,12 +1414,12 @@ function mountActionStage(controlsHtml, sceneHd, sceneAmiga) {
         <div class="hud-cell mid"><b></b><span></span><i class="bar tug"><i></i></i></div>
         <div class="hud-cell right"><b></b><span></span><i class="bar"><i></i></i></div>
       </div>
-      <div class="canvas-stage" id="canvasStage"><canvas id="actionCanvas"></canvas></div>
+      <div class="canvas-stage" id="canvasStage"><canvas id="actionCanvas"></canvas><div class="scene-card" aria-hidden="true"><small>${card[0]}</small><b>${card[1]}</b></div></div>
       <div class="scene-foot">
         <div class="meter" hidden><span></span><div class="track"><i class="zone"></i><i class="fill"></i><i class="mark"></i></div></div>
         <p class="scene-banner" id="sceneBanner" aria-live="polite"></p>
       </div>
-      <div class="action-controls" id="actCtrl">${controlsHtml.replace(/ \((A|D|S|Space|Esc)\)/g, '<span class="key">$&</span>')}</div>
+      <div class="action-controls" id="actCtrl">${controlsHtml.replace(/ \((A|D|S|Space|Esc|\d)\)/g, '<span class="key">$&</span>')}</div>
     </div>
   `;
   setArt(stage.querySelector('#canvasStage'), sceneHd, sceneAmiga);
@@ -1424,7 +1470,7 @@ function startJoust(playerLord, opponent, stakesText, onComplete) {
   const cv = mountActionStage(`
     <button class="gold" id="jCharge">Lower Lance · Charge (Space)</button>
     <span class="ctrl-hint-span">Aim with the mouse, a finger or the arrow keys. Hit his shield, never his horse.</span>
-  `, 'joust.jpg', 'charge.png');
+  `, 'joust.jpg', 'charge.png', ['Ashby-de-la-Zouche', `Against ${opponent.short}`]);
   actionGame = new JoustGame(cv, { playerLord, opponent, stakesText, artMode, onComplete: res => {
     stopAction(); onComplete(res);
   }});
@@ -1436,12 +1482,13 @@ function startSwordfight(playerLord, targetLord, castleName, robinHelp, hasCapti
   stopAction();
   sound.playTheme('swords');
   const cv = mountActionStage(`
-    <button id="swBack">← Back (A)</button>
-    <button id="swFwd">Step In → (D)</button>
-    <button class="gold" id="swStrike">Strike (Space)</button>
-    <button id="swParry">Parry (S)</button>
+    <button id="swBack">← Back</button>
+    <button id="swFwd">Step In →</button>
+    <button id="swHigh">Cut High (↑)</button>
+    <button id="swLow">Cut Low (↓)</button>
+    <button id="swParry">Parry (Space)</button>
     <button class="crimson" id="swFlee">Flee (Esc)</button>
-  `, 'courtyard.jpg', 'sword2.png');
+  `, 'courtyard.jpg', 'sword2.png', ['By night, over the wall', `${castleName} Castle`]);
   actionGame = new SwordGame(cv, { playerLord, targetLord, castleName, robinHelp, hasCaptiveLady, artMode, onComplete: res => {
     stopAction(); onComplete(res);
   }});
@@ -1452,7 +1499,8 @@ function startSwordfight(playerLord, targetLord, castleName, robinHelp, hasCapti
   };
   hold('#swBack', 'ArrowLeft');
   hold('#swFwd', 'ArrowRight');
-  stage.querySelector('#swStrike').onpointerdown = e => { e.preventDefault(); sound.init(); actionGame?.doStrike(); };
+  stage.querySelector('#swHigh').onpointerdown = e => { e.preventDefault(); sound.init(); actionGame?.doStrike('high'); };
+  stage.querySelector('#swLow').onpointerdown = e => { e.preventDefault(); sound.init(); actionGame?.doStrike('low'); };
   stage.querySelector('#swParry').onpointerdown = e => { e.preventDefault(); sound.init(); actionGame?.doParry(); };
   stage.querySelector('#swFlee').onclick = () => { sound.init(); actionGame?.flee(); };
 }
@@ -1469,7 +1517,7 @@ function startSiege(playerLord, castleName, defLord, playerArmy, garrison, wallI
     <button class="gold" id="sgLaunch">Hold to Fire (Space)</button>
     <button class="crimson" id="sgStorm">Storm!</button>
     <button id="sgRetreat">Retreat</button>
-  `, 'siege.jpg', 'siege.png');
+  `, 'siege.jpg', 'siege.png', ['The siege of', `${castleName} Castle`]);
   actionGame = new SiegeGame(cv, {
     castleName, defenderName: defLord.name, defenderColor: defLord.color,
     playerLord, playerArmy, garrison, wallIntegrity, artMode,
@@ -1492,20 +1540,23 @@ function startBattle(territoryName, playerLord, enemyName, enemyColor, enemyLead
   stopAction();
   sound.playTheme('battle');
   const cv = mountActionStage(`
-    <button id="btFerocious">Ferocious Attack</button>
-    <button class="gold" id="btStand">Stand &amp; Fight</button>
-    <button id="btFlank">Outflank (Knights)</button>
-    <button class="crimson" id="btRetreat">Retreat</button>
-  `, mode === 'field' ? 'battle.jpg' : 'siege.jpg', mode === 'field' ? 'battle.png' : 'siege.png');
+    <button id="btFerocious">Ferocious Attack (1)<small>Hit harder, lose more</small></button>
+    <button class="gold" id="btStand">Stand &amp; Fight (2)<small>Steady, fewer losses</small></button>
+    <button id="btFlank">Outflank (3)<small>Best with many knights</small></button>
+    <button class="rally" id="btRally">Rally! (Space)<small>Twice, in the green</small></button>
+    <button class="crimson" id="btRetreat">Retreat<small>Save most of your men</small></button>
+  `, mode === 'field' ? 'battle.jpg' : 'siege.jpg', mode === 'field' ? 'battle.png' : 'siege.png',
+    [{ field: 'The battle for', storm: 'The storming of', defend: 'The defence of' }[mode], territoryName]);
   actionGame = new BattleGame(cv, {
     territoryName, playerLord, enemyName, enemyColor, enemyLeadership,
-    playerArmy, enemyArmy, mode, wall, robinBoost, artMode,
+    playerArmy, enemyArmy, mode, wall, robinBoost, artMode, waits: true,
     onComplete: res => { stopAction(); onComplete(res); }
   });
   actionGame.lastStand = lastStand; // losing your home castle ends the campaign
   stage.querySelector('#btFerocious').onclick = () => actionGame?.setTactic('ferocious');
   stage.querySelector('#btStand').onclick = () => actionGame?.setTactic('stand');
   stage.querySelector('#btFlank').onclick = () => actionGame?.setTactic('outflank');
+  stage.querySelector('#btRally').onpointerdown = e => { e.preventDefault(); sound.init(); actionGame?.rally(); }; // on the press, not the release: timing matters
   stage.querySelector('#btRetreat').onclick = () => {
     if (lastStand && actionGame && !actionGame.finished) confirmForfeit();
     else actionGame?.setTactic('retreat');
@@ -1546,10 +1597,11 @@ function renderEnding(res) {
 
 // Keep the buttons in step with the scene, whether an order came from a click or a key.
 function syncControls(game) {
-  const set = (id, { on, off, text }) => {
+  const set = (id, { on, off, text, call }) => {
     const el = document.getElementById(id);
     if (!el) return;
     if (on !== undefined) put(`${id}on`, on, v => el.classList.toggle('gold', v));
+    if (call !== undefined) put(`${id}call`, call, v => el.classList.toggle('call', v));
     if (off !== undefined) put(`${id}off`, off, v => { el.disabled = v; });
     if (text !== undefined) put(`${id}tx`, text, v => { el.textContent = v; });
   };
@@ -1559,11 +1611,20 @@ function syncControls(game) {
     set('sgFire', { on: game.ammo === 'fire', off: game.ammoStock.fire <= 0, text: `2 · Fire (${game.ammoStock.fire})` });
     set('sgPlague', { on: game.ammo === 'disease', off: game.ammoStock.disease <= 0, text: `3 · Plague (${game.ammoStock.disease})` });
     set('sgLaunch', { off: game.day > game.maxDays });
+    set('sgStorm', { call: game.wallHp <= 0 || game.day > game.maxDays, text: game.wallHp > 0 ? `Storm! (walls +${Math.round(game.wallHp / 2)}% for them)` : 'Storm the breach!' });
+  }
+  if (game.guardNum) {
+    const cue = game.cue();
+    set('swHigh', { on: cue === 'high' || cue === 'strike' });
+    set('swLow', { on: cue === 'low' || cue === 'strike' });
+    set('swParry', { on: cue === 'parry', call: cue === 'parry' });
+    set('swFwd', { on: cue === 'close' });
   }
   if (game.tactic) {
     set('btFerocious', { on: game.tactic === 'ferocious' });
-    set('btStand', { on: game.tactic === 'stand' });
+    set('btStand', { on: game.tactic === 'stand', call: game.waiting });
     set('btFlank', { on: game.tactic === 'outflank', off: game.pArmy.knights <= 0 });
+    set('btRally', { off: game.rallies <= 0 || game.waiting });
   }
 }
 

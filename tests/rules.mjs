@@ -131,6 +131,38 @@ const fresh = () => {
   assert.deepEqual(oneWay(S.loadGame()), []);
 }
 
+// ---- Marching
+{ // The men who march and the men who stay add up, and the guard is what you were shown.
+  const { st, p } = fresh();
+  p.homeArmy = army(30, 3, 1); p.campaignArmy = { ...army(10, 1), location: p.homeTerritory };
+  const go = S.strikeForce(st), stay = S.homeGuard(st);
+  assert.deepEqual([go.soldiers + stay.soldiers, go.knights + stay.knights, go.catapults + stay.catapults], [40, 4, 1]);
+  assert.ok(stay.soldiers >= 4, 'somebody must keep the gate');
+  S.commitMuster(st);
+  assert.deepEqual([men(p.campaignArmy), men(p.homeArmy)], [men(go), men(stay)]);
+  p.guard = army(999, 999, 999);
+  assert.equal(S.getTotalArmy(S.strikeForce(st)), 0, 'told to stay, they stay');
+}
+{ // Every shire on your border can be reached. The advice grows bolder with your army, and a promise to yield is kept.
+  const { st, p } = fresh();
+  const near = st.territories[p.homeTerritory].neighbors, open = near.find(n => st.territories[n].owner === null && !st.territories[n].castle);
+  for (const n of near) assert.ok(S.getValidConquestTargets(st).includes(n));
+  let last = -1;
+  for (const n of [5, 12, 25, 60]) { p.homeArmy = army(n + 4); const o = S.outlook(st, open); assert.ok(o.ratio > last); last = o.ratio; assert.equal(o.yields, n >= o.need); }
+  assert.equal(S.outlook(st, open).tone, 'good');
+}
+{ // Striking his horse: the first time costs one poor shire, the second all but your home, and the lists are closed to you for a while.
+  const { st, p } = fresh(), mine = st.territories.filter(t => t.owner === null && !t.castle).slice(0, 3);
+  for (const t of mine) t.owner = st.heroId;
+  const a = S.disgrace(st);
+  assert.deepEqual([a.again, a.lost.length, S.banished(st)], [false, 1, false]);
+  assert.equal(a.lost[0].income, Math.min(...mine.map(t => t.income)));
+  const b = S.disgrace(st);
+  assert.deepEqual([b.again, b.lost.length, S.banished(st)], [true, 2, true]);
+  assert.equal(st.territories[p.homeTerritory].owner, st.heroId);
+  st.turn += 6; assert.equal(S.banished(st), false);
+}
+
 // ---- Joust
 const W = 1280, H = 720;
 const lord = (jousting, swordplay = 6, leadership = 7) => ({ name: 'Test Lord', short: 'Lord', color: '#2b5ca8', jousting, swordplay, leadership });
@@ -149,6 +181,17 @@ assert.equal(joust(7, 7, 'horse').result, 'disgraced', 'hitting the horse must d
   const seen = new Set();
   for (let i = 0; i < 60; i++) { const r = joust(4, 4, 'sky'); seen.add(r.result); assert.ok(!(r.won && r.result !== 'win')); }
   assert.ok(!seen.has('win'), 'missing every pass must never win');
+}
+
+for (const artMode of ['hd', 'amiga']) {
+  // He rides the far side of the barrier, to your left, all the way in. Your lance starts on the edge of his shield, never on his horse.
+  const g = new JoustGame(makeCanvas(), { playerLord: lord(7), opponent: lord(7), stakes: 'fame', artMode });
+  g.startCharge();
+  while (g.phase === 'charging') { const k = g._knight(); assert.ok(k.x < W / 2 + 1 && Math.abs((g._onScreen(k.boss).x - W / 2) / (W * 0.34)) < 0.9, 'his shield must be within reach'); g.step(1 / 60); }
+  for (let i = 0; i < 40; i++) {
+    const r = play(new JoustGame(makeCanvas(), { playerLord: lord(5), opponent: lord(5), stakes: 'fame', artMode }), q => { if (q.phase === 'ready') q.startCharge(); });
+    assert.notEqual(r.result, 'disgraced', 'holding still must not strike the horse');
+  }
 }
 
 // ---- Siege: the green zone tells the truth at every angle and wind
@@ -172,6 +215,23 @@ assert.ok(held > field && field > storm, `walls: defending ${held}, field ${fiel
 {
   const r = battle(army(20, 2), army(20, 2), {}, 'retreat');
   assert.ok(r.retreated && !r.won && r.playerArmy.soldiers > 0);
+}
+
+{ // Nothing happens until the first order, and the men on the field are always the men in the army.
+  const g = new BattleGame(makeCanvas(), { territoryName: 'X', playerLord: lord(7), enemyName: 'Y', playerArmy: army(30, 4), enemyArmy: army(12, 1), artMode: 'hd', waits: true });
+  for (let i = 0; i < 1200; i++) g.step(1 / 60);
+  g.rally();
+  assert.deepEqual([men(g.pArmy), men(g.eArmy), g.rallies], [[30, 4, 0], [12, 1, 0], 2]);
+  const shown = (h, kind) => h.units.filter(u => u.alive && u.kind === kind).length;
+  assert.ok(shown(g.hosts.p, 'foot') > shown(g.hosts.e, 'foot') && shown(g.hosts.p, 'foot') > 90, 'the larger army must look it');
+  g.setTactic('stand');
+  while (!g.finished) {
+    g.step(1 / 60);
+    if (!g.finished) for (const [h, a] of [[g.hosts.p, g.pArmy], [g.hosts.e, g.eArmy]]) {
+      assert.equal(shown(h, 'foot') > 0, a.soldiers > 0); assert.equal(shown(h, 'horse') > 0, a.knights > 0);
+      for (const u of h.units) if (u.row >= 0 && u.alive) assert.ok(u.rank >= 0);
+    }
+  }
 }
 
 { // Outflanking ends with the last knight, and cannot be ordered without one.
@@ -234,16 +294,18 @@ for (const g of [
 // ---- Swords: a parry held down is not a shield
 const sword = (skill, think) => play(new SwordGame(makeCanvas(), { playerLord: { ...lord(7), swordplay: skill }, targetLord: lord(7, 7), castleName: 'X', artMode: 'hd' }), think);
 // mash: strike at every chance. Otherwise parry the raised blade this often, and strike when he reels.
-const fighter = (react, mash = false) => () => {
+// seen: how often he notices which side is open.
+const fighter = (react, mash = false, seen = 0.7) => () => {
   let was = '', decide = false, wait = 0;
   return g => {
     const e = g.enemy;
-    g.keys.ArrowRight = e.x - g.player.x > 0.27;
+    g.keys.ArrowRight = e.x - g.player.x > 0.32;
     if (mash) return g.doStrike();
     if (e.state === 'windup' && was !== 'windup') { decide = Math.random() < react; wait = 15; }
     was = e.state;
     if (e.state === 'windup' && decide && --wait <= 0) g.doParry();
-    else if (e.stunned > 0 || (e.state === 'idle' && Math.random() < 0.02)) g.doStrike();
+    else if (e.stunned > 0) g.doStrike();
+    else if (e.state === 'idle' && Math.random() < 0.02) g.doStrike(Math.random() < seen ? g.cue() : undefined);
   };
 };
 assert.ok(rate(60, () => sword(6, g => { g.doParry(); if (g.t > 90) g.forfeit(); })) === 0, 'parrying alone won a raid');

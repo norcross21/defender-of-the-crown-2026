@@ -10,10 +10,10 @@ A faithful 2026 high-resolution web remaster of Cinemaware's 1986 Amiga classic 
 
 ## Playable Modes
 - **Grand Strategy Map**: Collect shire taxes, recruit Soldiers (1g), Knights (8g), Catapults (15g), and build Stone Castles (20g), march Campaign Armies, seek aid from Robin of Locksley in Sherwood Forest, and liberate captive Saxon ladies.
-- **First-Person Ashby-de-la-Zouche Jousting**: Gallop down the lists with lance sway, shield boss sweet-spot aiming, slow-motion unhorsing, and authentic horse-strike banishment rules.
-- **Midnight Castle Raids & Real-Time Swordfighting**: Infiltrate Norman keeps by moonlight, read guard windup telegraphs, time steel parries for riposte stuns, plunder treasuries, or rescue captive Saxon ladies.
+- **First-Person Ashby-de-la-Zouche Jousting**: Gallop down your side of the barrier while your rival thunders up his, with lance sway, shield boss sweet-spot aiming, slow-motion unhorsing, and authentic horse-strike banishment rules.
+- **Midnight Castle Raids & Real-Time Swordfighting**: Infiltrate Norman keeps by moonlight, cut high or low where his guard is open, parry the raised blade, and answer while he reels, plunder treasuries, or rescue captive Saxon ladies.
 - **Interactive Catapult / Trebuchet Sieges**: Bombard Norman fortresses with Boulders (progressive wall breaches), Greek Fire (flaming ramparts), and Disease (plague haze) across dynamic winds.
-- **Live Tactical Field Battles**: Switch live between Ferocious Attack, Stand & Fight, Outflank, and Wild Retreat.
+- **Live Tactical Field Battles**: Whole armies in ranks, with banners, archers and knights on the wings. Every man on the field is one from your army roll. Switch live between Ferocious Attack, Stand & Fight, Outflank, and Wild Retreat.
 
 ## Local Development & Verification
 ```bash
