@@ -1,0 +1,13 @@
+{
+  "name": "Defender of the Crown · 2026 Remastered",
+  "short_name": "Defender",
+  "description": "High-resolution 2026 rebuild of Cinemaware's 1986 Amiga medieval classic — strategy map, jousting, swordfighting, catapult sieges, and Sherwood Forest.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0c0907",
+  "theme_color": "#0c0907",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

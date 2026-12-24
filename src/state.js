@@ -1,0 +1,331 @@
+import { AMIGA } from './data/amiga.js';
+
+export const MONTHS = [
+  'January','February','March','April','May','June',
+  'July','August','September','October','November','December'
+];
+
+export const UNIT_COSTS = {
+  soldiers: 1,
+  knights: 8,
+  catapults: 15,
+  castle: 20,
+  tournament: 5
+};
+
+export const SKILL_LABEL = v => v >= 9 ? 'Strong' : v >= 7 ? 'Good' : v >= 4 ? 'Average' : 'Weak';
+
+export const HERALDRY = {
+  0: { color: '#2b5ca8', light: '#6696e3', border: '#f4d176', banner: 'Royal Azure & Gold', motto: 'Honour Above All', portrait: 'hero_wilfred.jpg', short: 'Wilfred' },
+  1: { color: '#1f7a5c', light: '#4ec19a', border: '#f2d98c', banner: 'Emerald & Silver', motto: 'Steel Never Yields', portrait: 'hero_geoffrey.jpg', short: 'Geoffrey' },
+  2: { color: '#8f5f1e', light: '#d7a147', border: '#fae5a6', banner: 'Saxon Ochre & Gold', motto: 'Hold Fast the Shire', portrait: 'hero_cedric.jpg', short: 'Cedric' },
+  3: { color: '#2e6f8c', light: '#5fb4d9', border: '#f5dc99', banner: 'North Sea Teal', motto: 'Fury in the Lists', portrait: 'hero_wolfric.jpg', short: 'Wolfric' },
+  4: { color: '#28612b', light: '#55a658', border: '#e3cc7b', banner: 'Lincoln Green', motto: 'For King Richard', portrait: 'scene_sherwood.jpg', short: 'Robin' },
+  5: { color: '#9c2424', light: '#de5b5b', border: '#f4c76b', banner: 'Templar Crimson', motto: 'Iron & Blood', short: 'Bois-Guilbert' },
+  6: { color: '#6b2c78', light: '#b366c4', border: '#e8c474', banner: 'Norman Violet', motto: 'By Crown and Sword', short: 'Malvoisin' },
+  7: { color: '#a84819', light: '#e8824c', border: '#f3cf7a', banner: 'Torquilstone Flame', motto: 'None Shall Stand', short: 'Front-de-Boeuf' },
+  8: { color: '#474c5c', light: '#81899e', border: '#d9c598', banner: 'Iron Slate', motto: 'Mercy to None', short: 'Edmund' },
+  9: { color: '#7a1f3d', light: '#c45276', border: '#f0ce82', banner: 'Claret Falcon', motto: 'Strike from Above', short: 'Falconbridge' }
+};
+
+export const CAPTIVE_LADIES = [
+  { id: 'rebecca', name: 'Lady Rebecca of York', bonusGold: 22, quote: '“My lord, you braved Norman steel in the dead of night. My house and loyalty are yours forever.”' },
+  { id: 'rowena', name: 'Lady Rowena of Rotherwood', bonusGold: 26, quote: '“England cries out for a true Saxon champion. Take my father’s war chest and unite the realm.”' },
+  { id: 'katherine', name: 'Lady Katherine of Warwick', bonusGold: 30, quote: '“The Norman barons tremble at your name. Tonight we celebrate—tomorrow we reclaim the throne.”' }
+];
+
+const SAVE_KEY = 'dotc_2026_save_v1';
+
+export function createNewGame(heroId = 0, difficulty = 1) {
+  // Exact 18 territories from 1986 Amiga Defender HUNK_DATA
+  const territories = AMIGA.territories.map(t => ({
+    ...t,
+    owner: null, // lord id or null (unclaimed)
+    castle: false,
+    homeCastleOf: null,
+    garrison: { soldiers: t.vassals * 2 + 4, knights: 0, catapults: 0 },
+    wallIntegrity: 100
+  }));
+
+  // 3 Saxon Lords (Player + 2 fellow Saxons) vs 3 Norman Barons (exact 6 castles visible on Amiga gmap.scene!)
+  const otherSaxons = [0, 1, 2, 3].filter(id => id !== heroId).slice(0, 2);
+  const activeLordIds = [heroId, otherSaxons[0], otherSaxons[1], 5, 6, 7];
+  const homeShires = {
+    [heroId]: 0,           // Cumbria (NW Saxon stronghold)
+    [otherSaxons[0]]: 7,   // Clwyd (Welsh Marches)
+    [otherSaxons[1]]: 4,   // Nottingham (edge of Sherwood Forest)
+    5: 10,                 // Brian de Bois-Guilbert -> Norfolk
+    6: 12,                 // Philip Malvoisin -> Buckingham
+    7: 14                  // Reginald Front-de-Boeuf -> Cornwall
+  };
+
+  const diffMult = difficulty === 0 ? 0.8 : difficulty === 2 ? 1.25 : 1.0;
+  const lords = {};
+
+  for (const id of activeLordIds) {
+    const raw = AMIGA.lords[id];
+    const isNorm = raw.faction === 'norman';
+    const home = homeShires[id];
+    lords[id] = {
+      ...raw,
+      ...HERALDRY[id],
+      alive: true,
+      homeTerritory: home,
+      gold: isNorm ? Math.round(34 * diffMult) : id === heroId ? 28 : 24,
+      fame: id === heroId ? 10 : 12,
+      homeArmy: {
+        soldiers: isNorm ? Math.round(24 * diffMult) : id === heroId ? 22 : 20,
+        knights: isNorm ? Math.round(4 * diffMult) : id === heroId ? 3 : 2,
+        catapults: isNorm ? 1 : id === heroId ? 1 : 0
+      },
+      campaignArmy: {
+        soldiers: 0,
+        knights: 0,
+        catapults: 0,
+        location: home
+      },
+      captiveLady: null
+    };
+    territories[home].owner = id;
+    territories[home].castle = true;
+    territories[home].homeCastleOf = id;
+    territories[home].garrison = { soldiers: 0, knights: 0, catapults: 0 };
+  }
+
+  // Assign an initial captive Saxon lady inside Philip Malvoisin's castle (Buckingham) for authentic early raid intrigue!
+  lords[6].captiveLady = CAPTIVE_LADIES[0].id;
+
+  return {
+    version: 1,
+    heroId,
+    difficulty, // 0=Squire, 1=Knight, 2=Lord of the Realm
+    year: 1149,
+    month: 2, // March 1149
+    turn: 1,
+    activeLordIds,
+    lords,
+    territories,
+    robinFavors: 3,
+    robinRaidBoost: false,
+    robinBattleBoost: false,
+    lastTournamentTurn: -5,
+    rescuedLadies: [],
+    chronicle: [
+      'March 1149 — King Richard has been assassinated and the Crown stolen. Norman barons carve up England while the Saxon lords rally to reclaim the throne.'
+    ],
+    stats: {
+      battlesWon: 0,
+      siegesWon: 0,
+      joustsWon: 0,
+      raidsWon: 0,
+      goldPlundered: 0,
+      ladiesRescued: 0
+    },
+    pendingAction: null,
+    selectedTerritory: homeShires[heroId],
+    artMode: 'hd' // 'hd' (2026) | 'amiga' (1986)
+  };
+}
+
+export function getPlayer(state) {
+  return state.lords[state.heroId];
+}
+
+export function getOwnedTerritories(state, lordId) {
+  return state.territories.filter(t => t.owner === lordId);
+}
+
+export function getMonthlyIncome(state, lordId) {
+  const owned = getOwnedTerritories(state, lordId);
+  return owned.reduce((sum, t) => sum + t.income, 0);
+}
+
+export function getTotalArmy(army) {
+  return (army.soldiers || 0) + (army.knights || 0) + (army.catapults || 0);
+}
+
+export function getArmyPower(army, leadership = 6) {
+  const leadMul = 0.8 + leadership * 0.055;
+  return ((army.soldiers || 0) * 1.0 + (army.knights || 0) * 7.5 + (army.catapults || 0) * 11) * leadMul;
+}
+
+export function getGarrisonForTerritory(state, terrId) {
+  const t = state.territories[terrId];
+  if (t.owner === null) return { ...t.garrison };
+  const lord = state.lords[t.owner];
+  if (t.homeCastleOf === t.owner) return { ...lord.homeArmy };
+  if (lord.campaignArmy.location === terrId && getTotalArmy(lord.campaignArmy) > 0) {
+    return { ...lord.campaignArmy };
+  }
+  return {
+    soldiers: Math.max(t.vassals * 2, t.garrison.soldiers || t.vassals * 2),
+    knights: t.castle ? 2 : 0,
+    catapults: 0
+  };
+}
+
+export function getValidConquestTargets(state) {
+  const p = getPlayer(state);
+  const loc = p.campaignArmy.location;
+  const current = state.territories[loc];
+  const valid = new Set(current.neighbors);
+  // Also allow returning home if adjacent or jumping from any owned shire when at home
+  if (loc === p.homeTerritory) {
+    for (const t of getOwnedTerritories(state, state.heroId)) {
+      for (const n of t.neighbors) valid.add(n);
+    }
+  }
+  valid.add(p.homeTerritory);
+  return [...valid];
+}
+
+export function checkCampaignEnd(state) {
+  const p = getPlayer(state);
+  const normansAlive = state.activeLordIds.filter(id => state.lords[id].faction === 'norman' && state.lords[id].alive);
+  if (!p.alive || getOwnedTerritories(state, state.heroId).length === 0) {
+    return { ended: true, victory: false, reason: 'Your stronghold has fallen to the Norman usurpers.' };
+  }
+  if (normansAlive.length === 0) {
+    return { ended: true, victory: true, reason: 'Every Norman fortress has fallen! England hails you as Defender of the Crown!' };
+  }
+  if (getOwnedTerritories(state, state.heroId).length >= 13) {
+    return { ended: true, victory: true, reason: 'Thirteen shires fly your banner! The nobles kneel and proclaim you King of England!' };
+  }
+  return { ended: false };
+}
+
+export function advanceMonth(state) {
+  const events = [];
+  state.month++;
+  if (state.month >= 12) {
+    state.month = 0;
+    state.year++;
+  }
+  state.turn++;
+  const dateStr = `${MONTHS[state.month]} ${state.year}`;
+
+  // 1. Collect monthly taxes for every living lord
+  for (const id of state.activeLordIds) {
+    const l = state.lords[id];
+    if (!l.alive) continue;
+    const inc = getMonthlyIncome(state, id);
+    l.gold += inc;
+    if (id === state.heroId) {
+      events.push(`${dateStr}: Collected ${inc} gold in shire taxes (Treasury: ${l.gold}g).`);
+    }
+  }
+
+  // 2. Periodically a Norman baron kidnaps an unrescued Saxon lady (classic Cinemaware event!)
+  const unrescued = CAPTIVE_LADIES.filter(ld =>
+    !state.rescuedLadies.includes(ld.id) &&
+    !state.activeLordIds.some(id => state.lords[id].captiveLady === ld.id)
+  );
+  if (unrescued.length && state.turn % 4 === 0) {
+    const normans = state.activeLordIds.filter(id => state.lords[id].faction === 'norman' && state.lords[id].alive && !state.lords[id].captiveLady);
+    if (normans.length) {
+      const kidnapper = state.lords[normans[state.turn % normans.length]];
+      const lady = unrescued[0];
+      kidnapper.captiveLady = lady.id;
+      const homeName = state.territories[kidnapper.homeTerritory].name;
+      events.push(`ILL TIDINGS! ${kidnapper.name} has abducted ${lady.name} and holds her in ${homeName} Castle! Raid ${homeName} to rescue her!`);
+    }
+  }
+
+  // 3. AI Lord actions (recruitment, territorial expansion, occasional skirmishes)
+  let incomingAttack = null;
+  let tournamentInvite = null;
+  const diffScale = state.difficulty === 0 ? 0.78 : state.difficulty === 2 ? 1.25 : 1.0;
+
+  for (const id of state.activeLordIds) {
+    if (id === state.heroId) continue;
+    const l = state.lords[id];
+    if (!l.alive) continue;
+
+    // Recruit troops at home castle
+    if (l.gold >= 16 && l.homeArmy.catapults < 2 && Math.random() < 0.35) {
+      l.gold -= 15; l.homeArmy.catapults++;
+    }
+    if (l.gold >= 10 && Math.random() < 0.55) {
+      l.gold -= 8; l.homeArmy.knights++;
+    }
+    if (l.gold >= 6) {
+      const buy = Math.min(Math.floor(l.gold * 0.65), Math.round(10 * diffScale));
+      l.gold -= buy;
+      l.homeArmy.soldiers += buy;
+    }
+
+    // Find neighboring expansion targets
+    const owned = getOwnedTerritories(state, id);
+    const frontier = [];
+    for (const t of owned) {
+      for (const nid of t.neighbors) {
+        const nt = state.territories[nid];
+        if (nt.owner !== id) frontier.push(nt);
+      }
+    }
+
+    // Prefer unclaimed shires first!
+    const unclaimed = frontier.filter(t => t.owner === null);
+    if (unclaimed.length && l.homeArmy.soldiers >= 10 && Math.random() < 0.58) {
+      const target = unclaimed.sort((a, b) => b.income - a.income)[0];
+      target.owner = id;
+      l.homeArmy.soldiers = Math.max(6, l.homeArmy.soldiers - Math.max(2, Math.floor(target.vassals * 0.6)));
+      events.push(`${l.name} marched into ${target.name} and claimed its taxes (${target.income}g/mo).`);
+    } else if (l.faction === 'norman' && state.turn >= 4 && !incomingAttack && Math.random() < 0.24 * diffScale) {
+      // Aggressive Norman challenges a player border territory (non-castle first, or castle if they have catapults)
+      const playerBorder = frontier.filter(t => t.owner === state.heroId && (!t.castle || l.homeArmy.catapults > 0));
+      if (playerBorder.length && l.homeArmy.soldiers >= 16) {
+        const target = playerBorder[0];
+        const raidForce = {
+          soldiers: Math.max(8, Math.floor(l.homeArmy.soldiers * 0.62)),
+          knights: Math.max(1, Math.floor(l.homeArmy.knights * 0.6)),
+          catapults: target.castle ? Math.min(1, l.homeArmy.catapults) : 0
+        };
+        l.homeArmy.soldiers -= raidForce.soldiers;
+        l.homeArmy.knights -= raidForce.knights;
+        incomingAttack = { attackerId: id, territoryId: target.id, army: raidForce };
+      }
+    } else if (frontier.length && Math.random() < 0.22) {
+      // AI vs AI clash
+      const rivalTerr = frontier.find(t => t.owner !== null && t.owner !== state.heroId && !t.castle);
+      if (rivalTerr && l.homeArmy.soldiers >= 14) {
+        const def = state.lords[rivalTerr.owner];
+        if (def && l.leadership + Math.random() * 6 > def.leadership + Math.random() * 5) {
+          rivalTerr.owner = id;
+          l.homeArmy.soldiers = Math.max(8, l.homeArmy.soldiers - 4);
+          events.push(`${l.name} seized ${rivalTerr.name} from ${def.name}!`);
+        }
+      }
+    }
+  }
+
+  // Occasional Norman-hosted tournament invitation at Ashby!
+  if (!incomingAttack && state.turn - state.lastTournamentTurn >= 5 && state.turn >= 3 && Math.random() < 0.35) {
+    const hosts = state.activeLordIds.filter(id => id !== state.heroId && state.lords[id].alive);
+    if (hosts.length) {
+      tournamentInvite = hosts[state.turn % hosts.length];
+      state.lastTournamentTurn = state.turn;
+    }
+  }
+
+  for (const e of events) state.chronicle.unshift(e);
+  state.chronicle = state.chronicle.slice(0, 32);
+  saveGame(state);
+
+  return { events, incomingAttack, tournamentInvite };
+}
+
+export function saveGame(state) {
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch {}
+}
+
+export function loadGame() {
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
+}
+
+export function clearSave() {
+  try { localStorage.removeItem(SAVE_KEY); } catch {}
+}
