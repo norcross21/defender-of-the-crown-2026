@@ -194,6 +194,29 @@ assert.ok(held > field && field > storm, `walls: defending ${held}, field ${fiel
   }
 }
 
+{ // What a scene says would happen if you left is what happens, asking changes nothing, and a decided fight stays decided.
+  const scenes = () => [
+    new JoustGame(makeCanvas(), { playerLord: lord(7), opponent: lord(7), stakes: 'fame', artMode: 'hd' }),
+    new SwordGame(makeCanvas(), { playerLord: lord(7), targetLord: lord(7), castleName: 'X', artMode: 'hd' }),
+    new SiegeGame(makeCanvas(), { castleName: 'X', playerLord: lord(7), playerArmy: army(30, 4, 1), garrison: army(20, 3), wallIntegrity: 80, artMode: 'hd' }),
+    new BattleGame(makeCanvas(), { territoryName: 'X', playerLord: lord(7), enemyName: 'Y', playerArmy: army(20, 3), enemyArmy: army(20, 3), artMode: 'hd' })
+  ];
+  for (const g of scenes()) {
+    const said = JSON.stringify(g.ifLeft());
+    assert.equal(JSON.stringify(g.ifLeft()), said, `${g.constructor.name}: asking changed the answer`);
+    assert.ok(!g.ifLeft().won, `${g.constructor.name}: leaving won`);
+    let r = null; g.onComplete = x => { r = x; }; g.forfeit();
+    for (let i = 0; i < 400 && !r; i++) g.step(1 / 60);
+    assert.equal(JSON.stringify(r), said, `${g.constructor.name}: leaving is not what it said`);
+  }
+  const b = scenes()[3];
+  for (let i = 0; i < 1e4 && !b.outcome; i++) b.step(1 / 60);
+  assert.equal(b.ifLeft(), b.outcome);
+  const mid = scenes()[3];
+  for (let i = 0; i < 1e4 && mid.pArmy.soldiers > 14 && !mid.outcome; i++) mid.step(1 / 60);
+  assert.ok(mid.ifLeft().playerArmy.soldiers <= mid.pArmy.soldiers, 'men already lost must stay lost');
+}
+
 // ---- Every scene can be walked out of, and says you lost
 for (const g of [
   new JoustGame(makeCanvas(), { playerLord: lord(7), opponent: lord(7), stakes: 'fame', artMode: 'hd' }),

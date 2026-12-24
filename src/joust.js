@@ -90,8 +90,14 @@ export class JoustGame {
   forfeit() {
     if (!this.onComplete) return;
     const cb = this.onComplete; this.onComplete = null;
+    const res = this.ifLeft();
     this.phase = 'done';
-    cb({ result: 'lose', won: false, message: `You ride out of the lists. The field belongs to ${this.opponent.name}.` });
+    cb(res);
+  }
+
+  // How the fight ends if the player walks away this instant. Changes nothing.
+  ifLeft() {
+    return this.outcome || { result: 'lose', won: false, message: `You ride out of the lists. The field belongs to ${this.opponent.name}.` };
   }
 
   // Where the opponent stands on the painting, before the camera moves.
