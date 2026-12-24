@@ -1,29 +1,35 @@
 import { sound } from './audio.js';
+import { W, H, clamp, lerp, SceneView, loadImage, ready, drawBackdrop, softShadow, puff, vignette, heroKey } from './stage.js';
 
-// 2026 Cinematic Catapult / Mangonel Fortress Siege Engine (60 FPS)
-// Composites our 2026 normal-mapped weathered oak siege catapult (empty hollow cup!),
-// real museum-grade oil-painted Saxon siege commander, dynamic loaded munition that actually
-// leaves the cup on release, pure multi-layered blazing Greek Fireball (zero black blobs!),
-// volumetric storm smoke, wall firelight, and crumbling masonry breaches!
+// How far a shot flies: 1.0 is the middle of the castle wall.
+const HIT_MIN = 0.9, HIT_MAX = 1.16;
+const shotRange = (deg, power, wind) => Math.sin(2 * deg * Math.PI / 180) * (0.44 + power * 0.86) + wind * 0.01;
+
+// The engine sprite (902×705) and its throwing arm (180×623), drawn at one scale.
+const ENGINE = { x: W * 0.45, base: H * 0.985, scale: 0.47, w: 902, h: 705, pivotX: 451, pivotY: 492, wheels: 694 };
+const ARM = { len: 545, cupH: 123, pivotX: 90, pivotY: 613 };
+const LOADED = 1.42; // radians back from upright
+
 export class SiegeGame {
   constructor(canvas, opts) {
+    this.view = new SceneView(canvas, 860);
     this.canvas = canvas;
-    this.ctx = canvas.getContext('2d');
+    this.playerLord = opts.playerLord;
     this.castleName = opts.castleName;
     this.defenderName = opts.defenderName;
     this.defenderColor = opts.defenderColor || '#9c2424';
-    this.playerArmy = opts.playerArmy;
+    this.playerArmy = { ...opts.playerArmy };
     this.garrison = { ...opts.garrison };
     this.wallHp = opts.wallIntegrity ?? 100;
     this.artMode = opts.artMode || 'hd';
     this.onComplete = opts.onComplete;
 
-    this.bgHd = new Image(); this.bgHd.src = '/art/hd/siege.jpg';
-    this.bgAmiga = new Image(); this.bgAmiga.src = '/art/amiga/siege.png';
-
-    this.catapultHd = new Image(); this.catapultHd.src = '/art/hd/sprites/siege_catapult.png'; // 3 crisp empty-cup frames!
-    this.commanderHd = new Image(); this.commanderHd.src = '/art/hd/sprites/siege_commander.png'; // real 2026 oil-painted commander!
-    this.boulderHd = new Image(); this.boulderHd.src = '/art/hd/sprites/siege_boulder.png';
+    this.bgHd = loadImage('/art/hd/siege.jpg');
+    this.bgAmiga = loadImage('/art/amiga/siege.png');
+    this.engineHd = loadImage('/art/hd/sprites/siege_engine.png');
+    this.armHd = loadImage('/art/hd/sprites/siege_arm.png');
+    this.boulderHd = loadImage('/art/hd/sprites/siege_boulder.png');
+    this.commanderHd = loadImage(`/art/hd/sprites/stand_${heroKey(opts.playerLord)}.png`);
 
     this.t = 0;
     this.day = 1;
@@ -36,7 +42,9 @@ export class SiegeGame {
     this.charging = false;
     this.wind = (Math.random() - 0.5) * 12;
     this.plagued = false;
-    this.armSpring = 0;
+    this.arm = LOADED;      // current arm angle
+    this.armHold = 0;       // time left resting against the crossbar
+    this.flying = false;    // arm is mid-throw
     this.recoil = 0;
     this.shake = 0;
     this.flash = 0;
@@ -45,19 +53,17 @@ export class SiegeGame {
     this.fires = [];
     this.smoke = [];
     this.sparks = [];
+    this.flames = [];
     this.rubble = [];
-    this.banner = 'CHOOSE MUNITION · HOLD TO CRANK THE TORSION ARM & RELEASE IN THE GREEN ZONE!';
-
-    this.motes = Array.from({ length: 28 }, () => ({
-      x: Math.random(), y: Math.random(), s: 0.5 + Math.random() * 1.4, p: Math.random() * 6.28
-    }));
+    this.banner = 'Hold to wind the catapult. Let go while the marker is in the green to hit the wall.';
 
     this._onKeyDown = e => {
       if (e.code === 'Digit1') this.setAmmo('boulder');
       if (e.code === 'Digit2') this.setAmmo('fire');
       if (e.code === 'Digit3') this.setAmmo('disease');
-      if (e.code === 'ArrowUp' || e.code === 'KeyW') this.angle = Math.min(64, this.angle + 2);
-      if (e.code === 'ArrowDown' || e.code === 'KeyS') this.angle = Math.max(22, this.angle - 2);
+      if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+      if (e.code === 'ArrowUp' || e.code === 'KeyW') this.tilt(2);
+      if (e.code === 'ArrowDown' || e.code === 'KeyS') this.tilt(-2);
       if (e.code === 'Space' && !e.repeat) { e.preventDefault(); this.beginCharge(); }
     };
     this._onKeyUp = e => {
@@ -72,14 +78,27 @@ export class SiegeGame {
     window.removeEventListener('keyup', this._onKeyUp);
   }
 
+  tilt(d) {
+    if (!this.charging) this.angle = clamp(this.angle + d, 24, 64);
+  }
+
+  // Power settings that reach the wall at this angle and wind. Drawn as the green zone, so it is always true.
+  greenZone() {
+    const k = Math.sin(2 * this.angle * Math.PI / 180);
+    const p = v => ((v - this.wind * 0.01) / k - 0.44) / 0.86;
+    return { lo: clamp(p(HIT_MIN), 0, 1), hi: clamp(p(HIT_MAX), 0, 1) };
+  }
+
+  forfeit() { this.retreatSiege(); }
+
   setAmmo(kind) {
-    if (this.projectile || this.ammoStock[kind] <= 0) return;
+    if (this.projectile || this.charging || this.ammoStock[kind] <= 0) return;
     this.ammo = kind;
     sound.playClick();
   }
 
   beginCharge() {
-    if (this.projectile || this.day > this.maxDays) return;
+    if (this.projectile || this.arm < LOADED - 0.2 || this.day > this.maxDays) return;
     if (this.ammoStock[this.ammo] <= 0) this.ammo = 'boulder';
     this.charging = true;
     this.power = 0.08;
@@ -91,35 +110,35 @@ export class SiegeGame {
     this.charging = false;
     const pwr = this.power;
     this.power = 0;
-    this.armSpring = 1.15; // Holds throwing arm dramatically upright against crossbar after launch!
-    this.recoil = 1.0;
-    if (this.ammo !== 'boulder') this.ammoStock[this.ammo]--;
+    this.flying = true;
+    this.recoil = 1;
+    const ammo = this.ammo;
+    if (ammo !== 'boulder' && --this.ammoStock[ammo] <= 0) this.ammo = 'boulder';
 
-    const rad = (this.angle * Math.PI) / 180;
-    const rangeScore = Math.sin(2 * rad) * (0.44 + pwr * 0.86) + this.wind * 0.01;
-    const targetZ = Math.max(0.35, Math.min(1.42, rangeScore));
-    const hitCastle = targetZ >= 0.76 && targetZ <= 1.20;
-    const destX = hitCastle ? (0.38 + Math.random() * 0.24 + this.wind * 0.008) : (targetZ < 0.76 ? 0.48 : 0.54);
-    const destY = hitCastle ? (0.36 + (1.0 - targetZ) * 0.14) : (targetZ < 0.76 ? 0.61 : 0.21);
-
+    const range = shotRange(this.angle, pwr, this.wind);
+    const hitCastle = range >= HIT_MIN && range <= HIT_MAX;
+    const short = range < HIT_MIN;
+    const amiga = this.artMode === 'amiga';
+    // Walls run across x .22–.70 of the painting; short shots land on the slope, long ones in the hills beyond.
+    const dest = hitCastle
+      ? { x: clamp(0.3 + Math.random() * 0.34 + this.wind * 0.006, 0.25, 0.69), y: lerp(0.545, 0.445, (range - HIT_MIN) / (HIT_MAX - HIT_MIN)) }
+      : short ? { x: 0.46 + this.wind * 0.008 + (Math.random() - 0.5) * 0.08, y: lerp(0.76, 0.655, clamp((range - 0.4) / 0.5, 0, 1)) }
+        : { x: 0.87 + Math.random() * 0.06, y: 0.565 };
     this.projectile = {
-      ammo: this.ammo,
-      t: 0, dur: 1.40,
-      startX: 0.46, startY: 0.66,
-      destX, destY, targetZ, hitCastle,
-      trailTimer: 0
+      ammo, t: -0.13, dur: hitCastle ? 1.35 : short ? 1.05 : 1.75,
+      startX: amiga ? 0.53 : ENGINE.x / W, startY: amiga ? 0.72 : 0.6,
+      destX: dest.x, destY: dest.y, arc: hitCastle ? 0.33 : short ? 0.2 : 0.46,
+      range, hitCastle, short, trail: 0
     };
     sound.playCatapultLaunch();
-    const W = this.canvas.width, H = this.canvas.height;
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < 12; i++) {
       this.smoke.push({
-        x: W * (0.36 + Math.random() * 0.20), y: H * 0.89,
-        vx: (Math.random() - 0.5) * 55, vy: -14 - Math.random() * 32,
-        r: 14 + Math.random() * 20, grow: 20, alpha: 0.34,
-        col: [132, 126, 98], life: 1.15, maxLife: 1.15
+        x: ENGINE.x + (Math.random() - 0.5) * 380, y: ENGINE.base - 6,
+        vx: (Math.random() - 0.5) * 60, vy: -12 - Math.random() * 20,
+        r: 12 + Math.random() * 18, grow: 24, alpha: 0.22, col: [120, 112, 84], life: 1.1, maxLife: 1.1
       });
     }
-    this.banner = `LOOSE! ${this.ammo.toUpperCase()} SOARING TOWARD ${this.castleName.toUpperCase()} CASTLE...`;
+    this.banner = { boulder: 'The boulder is away…', fire: 'Greek fire streaks towards the walls…', disease: 'The plague cask is away…' }[ammo];
   }
 
   stormNow() {
@@ -137,14 +156,15 @@ export class SiegeGame {
   }
 
   _resolveImpact(proj) {
-    const W = this.canvas.width, H = this.canvas.height;
     const ix = proj.destX * W, iy = proj.destY * H;
 
     sound.playSiegeImpact(proj.ammo);
-    this.shake = proj.hitCastle ? 1.0 : 0.45;
-    this.flash = proj.ammo === 'fire' ? 0.8 : proj.hitCastle ? 0.38 : 0.14;
+    const far = !proj.hitCastle && !proj.short;
+    this.shake = proj.hitCastle ? 0.8 : far ? 0 : 0.35;
+    this.flash = proj.hitCastle ? (proj.ammo === 'fire' ? 0.6 : 0.2) : 0;
+    if (far) this.smoke.push({ x: ix, y: iy, vx: 4, vy: -8, r: 7, grow: 9, alpha: 0.5, col: [150, 142, 120], life: 1.6, maxLife: 1.6 });
 
-    for (let i = 0; i < 24; i++) {
+    for (let i = 0; i < (far ? 0 : 24); i++) {
       const ang = Math.random() * Math.PI * 2;
       const spd = 25 + Math.random() * 115;
       const col = proj.ammo === 'disease'
@@ -160,7 +180,7 @@ export class SiegeGame {
         col, life: 1.4 + Math.random() * 1.1, maxLife: 2.5, additive: proj.ammo === 'fire' && i < 10
       });
     }
-    for (let i = 0; i < 28; i++) {
+    for (let i = 0; i < (far ? 0 : 28); i++) {
       const ang = -Math.PI * (0.1 + Math.random() * 0.8);
       const spd = 90 + Math.random() * 270;
       if (proj.ammo === 'boulder' || i % 2 === 0) {
@@ -181,32 +201,32 @@ export class SiegeGame {
     }
 
     if (!proj.hitCastle) {
-      this.banner = proj.targetZ < 0.76
-        ? 'SHOT FELL SHORT ON THE SLOPE! HOLD SLIGHTLY LONGER TO REACH THE WALLS!'
-        : 'SHOT SAILED OVER THE KEEP! RELEASE EARLIER IN THE GREEN POWER BAND!';
+      this.banner = proj.short
+        ? 'It falls short on the slope. Wind it further, into the green.'
+        : 'It sails clean over the keep. Let go sooner, inside the green.';
     } else if (proj.ammo === 'boulder') {
       const bonus = 1 + Math.min(0.6, ((this.playerArmy.catapults || 1) - 1) * 0.22);
       const dmg = Math.round((28 + Math.random() * 14) * bonus);
       this.wallHp = Math.max(0, this.wallHp - dmg);
       const menLost = Math.min(this.garrison.soldiers, 2 + Math.floor(Math.random() * 4));
       this.garrison.soldiers -= menLost;
-      this.scars.push({ x: proj.destX, y: proj.destY, r: 15 + Math.random() * 14, seed: Math.random() * 10 });
+      this.scars.push(makeBreach(ix, iy, 20 + Math.min(20, dmg * 0.4)));
       this.banner = this.wallHp <= 0
-        ? `MASONRY SHATTERED! WALLS BREACHED — CLICK "STORM!" TO ASSAULT THE KEEP!`
-        : `CRUSHING BOULDER HIT! WALL INTEGRITY −${dmg}% (${Math.round(this.wallHp)}% LEFT)!`;
+        ? 'The wall is down! Press Storm to assault the keep.'
+        : `A solid hit! The wall is down to ${Math.round(this.wallHp)}%.`;
     } else if (proj.ammo === 'fire') {
       const sLost = Math.min(this.garrison.soldiers, 6 + Math.floor(Math.random() * 6));
       const kLost = Math.min(this.garrison.knights, Math.random() < 0.45 ? 1 : 0);
       this.garrison.soldiers -= sLost;
       this.garrison.knights -= kLost;
       this.wallHp = Math.max(0, this.wallHp - 10);
-      this.fires.push({ x: proj.destX, y: proj.destY, phase: Math.random() * 6.28 });
-      this.banner = `GREEK FIRE ENGULFS THE RAMPARTS! −${sLost} SOLDIERS${kLost ? ' & −1 KNIGHT' : ''}!`;
+      this.fires.push({ x: ix, y: iy });
+      this.banner = `Greek fire on the ramparts! They lose ${sLost} soldiers${kLost ? ' and a knight' : ''}.`;
     } else {
       this.plagued = true;
       const sLost = Math.min(this.garrison.soldiers, 5 + Math.floor(Math.random() * 5));
       this.garrison.soldiers -= sLost;
-      this.banner = `PLAGUE MIASMA BLANKETS THE KEEP! DEFENDERS WEAKEN DAILY (−${sLost} MEN)!`;
+      this.banner = `Plague inside the walls! ${sLost} men die, and more will follow each day.`;
     }
 
     this.day++;
@@ -215,7 +235,7 @@ export class SiegeGame {
     }
     this.wind = Math.max(-6, Math.min(6, this.wind + (Math.random() - 0.5) * 3.5));
     if (this.day > this.maxDays && this.wallHp > 0) {
-      this.banner = 'FINAL DAY OF BOMBARDMENT! CLICK "STORM!" TO ASSAULT THE FORTRESS!';
+      this.banner = 'Your six days are up. Storm the castle or retreat.';
     }
   }
 
@@ -223,7 +243,11 @@ export class SiegeGame {
     this.t += dt;
     this.shake = Math.max(0, this.shake - dt * 2.1);
     this.flash = Math.max(0, this.flash - dt * 2.6);
-    this.armSpring = Math.max(0, this.armSpring - dt * 0.95); // Stays visibly displaced upright while shot arcs!
+    if (this.flying) {
+      this.arm = Math.max(0, this.arm - dt * 15);
+      if (this.arm === 0) { this.flying = false; this.armHold = 0.7; }
+    } else if (this.armHold > 0) this.armHold -= dt;
+    else this.arm = Math.min(LOADED + (this.charging ? this.power * 0.12 : 0), this.arm + dt * 1.5);
     this.recoil = Math.max(0, this.recoil - dt * 2.4);
 
     if (this.charging) {
@@ -232,48 +256,31 @@ export class SiegeGame {
       else if (this.power <= 0.08) { this.power = 0.08; this.powerDir = 1; }
     }
 
-    const W = this.canvas.width, H = this.canvas.height;
-    if (Math.random() < dt * (this.fires.length * 9 + this.scars.length * 3.5)) {
-      const src = this.fires.length ? this.fires[Math.floor(Math.random() * this.fires.length)] : this.scars[Math.floor(Math.random() * this.scars.length)];
-      if (src) {
-        this.smoke.push({
-          x: src.x * W + (Math.random() - 0.5) * 14, y: src.y * H - 6,
-          vx: this.wind * 5 + (Math.random() - 0.5) * 14, vy: -24 - Math.random() * 22,
-          r: 10 + Math.random() * 12, grow: 16, alpha: 0.34,
-          col: [44, 38, 34], life: 2.1, maxLife: 2.1
-        });
-      }
+    // Burning ramparts: flames that rise, shrink and turn to smoke.
+    for (const f of this.fires) {
+      if (Math.random() < dt * 34) this.flames.push({ x: f.x + (Math.random() - 0.5) * 52, y: f.y + 6, vx: this.wind * 3, vy: -38 - Math.random() * 40, r: 8 + Math.random() * 9, life: 0.55 + Math.random() * 0.4, max: 0.95 });
+      if (Math.random() < dt * 7) this.smoke.push({ x: f.x, y: f.y - 34, vx: this.wind * 5 + 6, vy: -26 - Math.random() * 20, r: 12, grow: 18, alpha: 0.36, col: [40, 36, 33], life: 2.6, maxLife: 2.6 });
+    }
+    for (const f of this.flames) { f.x += f.vx * dt; f.y += f.vy * dt; f.life -= dt; }
+    this.flames = this.flames.filter(f => f.life > 0);
+    if (this.scars.length && Math.random() < dt * 1.6) {
+      const c = this.scars[Math.floor(Math.random() * this.scars.length)];
+      this.smoke.push({ x: c.x, y: c.y, vx: this.wind * 4, vy: -14, r: 9, grow: 12, alpha: 0.2, col: [150, 142, 126], life: 1.8, maxLife: 1.8 });
     }
 
     if (this.projectile) {
       const pr = this.projectile;
       pr.t += dt;
-      pr.trailTimer += dt;
-      if (pr.trailTimer > 0.028) {
-        pr.trailTimer = 0;
-        const u = Math.min(1, pr.t / pr.dur);
-        const px = (pr.startX + (pr.destX - pr.startX) * u) * W;
-        const py = (pr.startY + (pr.destY - pr.startY) * u) * H - Math.sin(u * Math.PI) * H * 0.34;
-        // Billowing dark soot trail + incandescent trailing embers for Greek Fire!
+      pr.trail += dt;
+      if (pr.t > 0 && pr.trail > 0.03 && pr.ammo !== 'boulder') {
+        pr.trail = 0;
+        const p = this._shotAt(pr);
         this.smoke.push({
-          x: px + (Math.random() - 0.5) * 6, y: py + (Math.random() - 0.5) * 6,
-          vx: this.wind * 3 + (Math.random() - 0.5) * 16, vy: -12 - Math.random() * 14,
-          r: pr.ammo === 'fire' ? 12 : 7, grow: 16,
-          alpha: pr.ammo === 'fire' ? 0.55 : 0.35,
-          col: pr.ammo === 'fire' ? [62, 48, 40] : pr.ammo === 'disease' ? [96, 198, 72] : [188, 180, 164],
-          life: 0.65, maxLife: 0.65, additive: false
+          x: p.x, y: p.y, vx: this.wind * 3, vy: -8, r: p.r * 0.7, grow: 14, alpha: 0.3,
+          col: pr.ammo === 'fire' ? [70, 58, 50] : [104, 150, 72], life: 0.7, maxLife: 0.7
         });
-        if (pr.ammo === 'fire') {
-          this.sparks.push({
-            x: px, y: py, vx: (Math.random() - 0.5) * 60 + this.wind * 8, vy: 20 + Math.random() * 40,
-            col: '#ffd468', life: 0.35 + Math.random() * 0.25
-          });
-        }
       }
-      if (pr.t >= pr.dur) {
-        this.projectile = null;
-        this._resolveImpact(pr);
-      }
+      if (pr.t >= pr.dur) { this.projectile = null; this._resolveImpact(pr); }
     }
 
     for (const s of this.smoke) { s.x += s.vx * dt; s.y += s.vy * dt; s.r += s.grow * dt; s.life -= dt; }
@@ -284,262 +291,180 @@ export class SiegeGame {
     this.rubble = this.rubble.filter(r => r.life > 0);
   }
 
-  // Luminous multi-layered blazing Greek Fireball (zero opaque black blob!)
-  _drawGreekFireball(g, x, y, rad) {
-    const fl = 1 + Math.sin(this.t * 28 + x * 0.1) * 0.14;
-    g.save();
-    g.globalCompositeOperation = 'lighter';
-    // Outer deep crimson-orange heat halo
-    const outer = g.createRadialGradient(x, y, rad * 0.15, x, y, rad * 2.8 * fl);
-    outer.addColorStop(0, 'rgba(255, 250, 200, 0.96)');
-    outer.addColorStop(0.28, 'rgba(255, 168, 42, 0.85)');
-    outer.addColorStop(0.62, 'rgba(235, 62, 12, 0.42)');
-    outer.addColorStop(1, 'rgba(180, 24, 0, 0)');
-    g.fillStyle = outer;
-    g.beginPath(); g.arc(x, y, rad * 2.8 * fl, 0, Math.PI * 2); g.fill();
-
-    // Licking organic flame tongues curling upward
-    for (let i = 0; i < 4; i++) {
-      const fx = x + Math.sin(this.t * 22 + i * 1.9) * rad * 0.55;
-      const fy = y - rad * (0.45 + i * 0.25);
-      const fr = rad * (0.75 - i * 0.12);
-      const fg = g.createRadialGradient(fx, fy, 1, fx, fy, fr);
-      fg.addColorStop(0, 'rgba(255, 248, 198, 0.9)');
-      fg.addColorStop(0.5, 'rgba(255, 118, 22, 0.55)');
-      fg.addColorStop(1, 'rgba(220, 35, 0, 0)');
-      g.fillStyle = fg;
-      g.beginPath(); g.arc(fx, fy, fr, 0, Math.PI * 2); g.fill();
-    }
-    g.restore();
+  _shotAt(pr) {
+    const u = clamp(pr.t / pr.dur, 0, 1);
+    return {
+      u, x: lerp(pr.startX, pr.destX, u) * W,
+      y: lerp(pr.startY, pr.destY, u) * H - Math.sin(u * Math.PI) * H * pr.arc,
+      r: Math.max(3.5, 27 * Math.pow(1 - u, 1.3) + (pr.hitCastle || pr.short ? 7 : 2))
+    };
   }
 
-  // Genuine 2026 HD weathered oak empty-cup catapult + dynamic munition + oil-painted Saxon commander!
-  _drawPaintedCatapult(g, W, H) {
-    if (this.artMode === 'amiga') return;
-
-    const recY = this.recoil * 10;
-    const cx = W * 0.46;
-    const baseY = H * 0.955 + recY;
-    const drawW = Math.round(W * 0.295);
-    const drawH = Math.round(drawW * (280 / 340));
-
-    g.save();
-    // Deep grounded hillside shadow beneath heavy oak sled & wheels
-    const sh = g.createRadialGradient(cx, baseY - 14, 24, cx, baseY - 12, drawW * 0.62);
-    sh.addColorStop(0, 'rgba(10, 14, 7, 0.76)');
-    sh.addColorStop(0.65, 'rgba(12, 16, 8, 0.38)');
-    sh.addColorStop(1, 'rgba(12, 16, 8, 0)');
-    g.fillStyle = sh;
-    g.beginPath(); g.ellipse(cx, baseY - 12, drawW * 0.62, 30, 0, 0, Math.PI * 2); g.fill();
-
-    // Frame 2 = vertical released arm against leather cushion; Frame 1 = mid-whip; Frame 0 = cranked/loaded!
-    let frame = 0;
-    if (this.armSpring > 0.35) frame = 2;
-    else if (this.armSpring > 0.08 || (this.charging && this.power > 0.48)) frame = 1;
-
-    if (this.catapultHd.complete && this.catapultHd.naturalWidth) {
-      const fw = this.catapultHd.naturalWidth / 3;
-      const fh = this.catapultHd.naturalHeight;
-      const dx = cx - drawW * 0.5;
-      const dy = baseY - drawH;
-      const strainShake = this.charging ? (Math.random() - 0.5) * this.power * 3.0 : 0;
-      g.imageSmoothingEnabled = true;
-      g.drawImage(this.catapultHd, frame * fw, 0, fw, fh, dx + strainShake, dy, drawW, drawH);
-
-      // Draw the EXACT SELECTED MUNITION inside the hollow spoon ONLY while loaded (!this.projectile && armSpring <= 0.1)!
-      // Once released, the cup is 100% EMPTY!
-      if (!this.projectile && this.armSpring <= 0.12) {
-        const cupX = cx + strainShake;
-        const cupY = frame === 0 ? (dy + drawH * 0.62) : (dy + drawH * 0.36);
-        const rad = drawW * 0.068;
-        if (this.ammo === 'boulder' && this.boulderHd.complete && this.boulderHd.naturalWidth) {
-          g.drawImage(this.boulderHd, cupX - rad, cupY - rad, rad * 2, rad * 2);
-        } else if (this.ammo === 'fire') {
-          this._drawGreekFireball(g, cupX, cupY - 4, rad * 0.95);
-        } else if (this.ammo === 'disease') {
-          const dg = g.createRadialGradient(cupX, cupY - 2, 2, cupX, cupY - 2, rad * 2.2);
-          dg.addColorStop(0, '#dcff9c');
-          dg.addColorStop(0.42, 'rgba(84, 196, 56, 0.88)');
-          dg.addColorStop(1, 'rgba(30, 110, 24, 0)');
-          g.fillStyle = dg; g.beginPath(); g.arc(cupX, cupY - 2, rad * 2.2, 0, Math.PI * 2); g.fill();
-        }
+  _drawShot(g, ammo, x, y, r, spin = 0) {
+    if (ammo === 'fire') {
+      puff(g, x, y, r * 1.1, '46, 34, 28', 0.95);
+      g.save(); g.globalCompositeOperation = 'lighter';
+      puff(g, x, y, r * 2.6, '255, 120, 30', 0.5);
+      for (let i = 0; i < 5; i++) {
+        const a = this.t * 17 + i * 1.7;
+        puff(g, x + Math.sin(a) * r * 0.5, y - r * (0.25 + i * 0.26), r * (1 - i * 0.14), i < 2 ? '255, 214, 130' : '255, 128, 34', 0.75);
+      }
+      g.restore();
+    } else if (ready(this.boulderHd)) {
+      g.save();
+      g.translate(x, y); g.rotate(spin);
+      g.drawImage(this.boulderHd, -r, -r, r * 2, r * 2);
+      g.restore();
+      if (ammo === 'disease') {
+        puff(g, x, y, r * 1.15, '70, 120, 40', 0.7);
+        for (let i = 0; i < 3; i++) puff(g, x + Math.sin(this.t * 3 + i * 2) * r * 0.7, y - r * (0.5 + i * 0.45), r * 0.8, '128, 176, 84', 0.32);
       }
     }
+  }
 
-    // Genuine 2026 oil-painted Saxon Siege Commander standing grounded in the wet grass beside the engine!
-    if (this.commanderHd.complete && this.commanderHd.naturalWidth) {
-      const eh = Math.round(H * 0.335);
-      const ew = Math.round(eh * (this.commanderHd.naturalWidth / this.commanderHd.naturalHeight));
-      const ex = cx + drawW * 0.66;
-      const ey = baseY + 8;
-      const esh = g.createRadialGradient(ex, ey - 10, 8, ex, ey - 10, ew * 0.56);
-      esh.addColorStop(0, 'rgba(10, 14, 7, 0.74)'); esh.addColorStop(1, 'rgba(10, 14, 7, 0)');
-      g.fillStyle = esh; g.beginPath(); g.ellipse(ex, ey - 10, ew * 0.56, 14, 0, 0, Math.PI * 2); g.fill();
-      const breathe = Math.sin(this.t * 3.4) * 1.5;
-      g.drawImage(this.commanderHd, ex - ew * 0.5, ey - eh + breathe, ew, eh);
-    }
+  _drawEngine(g) {
+    const E = ENGINE, k = E.scale;
+    const strain = this.charging ? (Math.random() - 0.5) * this.power * 3 : 0;
+    const x = E.x + strain, top = E.base - E.wheels * k + Math.sin(this.recoil * 9) * this.recoil * 5;
+    if (!ready(this.engineHd) || !ready(this.armHd)) return;
+    softShadow(g, x, E.base - 10, E.w * k * 0.56, 34, 0.72, '10, 14, 6');
+    g.drawImage(this.engineHd, x - E.w * k / 2, top, E.w * k, E.h * k);
 
-    // Foreground meadow grass blades overlapping the bottom oak wheels & commander boots for real depth!
-    g.strokeStyle = 'rgba(26, 36, 16, 0.65)';
-    g.lineWidth = 2;
-    for (let i = 0; i < 28; i++) {
-      const gx = cx - drawW * 0.54 + (i / 27) * drawW * 1.48;
-      const sway = Math.sin(this.t * 2.5 + i * 0.8) * 3;
-      g.beginPath(); g.moveTo(gx, baseY + 6); g.quadraticCurveTo(gx + sway, baseY - 12, gx + sway * 1.4, baseY - 22 - (i % 3) * 6); g.stroke();
-    }
+    // Seen from behind: wound back, the arm points at us and its cup looks bigger and lower.
+    const a = this.arm, near = Math.sin(a);
+    const px = x + (E.pivotX - E.w / 2) * k, py = top + E.pivotY * k;
+    const reach = (Math.cos(a) - near * 0.4) * ARM.len * k;
+    const grow = 1 + near * 0.32, w = 180 * k;
+    const cupY = py - reach;
+    g.save();
+    g.translate(px, py);
+    g.scale(1, reach >= 0 ? 1 : -1);
+    const len = Math.abs(reach);
+    g.drawImage(this.armHd, 0, ARM.cupH, 180, ARM.pivotY - ARM.cupH, -w * (1 + near * 0.16) / 2, -len, w * (1 + near * 0.16), len);
     g.restore();
+    const cw = w * grow, ch = ARM.cupH * k * grow * (1 + near * 0.12);
+    g.drawImage(this.armHd, 0, 0, 180, ARM.cupH, px - cw / 2, cupY - ch * 0.55, cw, ch);
+    if (!this.projectile || this.projectile.t < 0) this._drawShot(g, this.projectile ? this.projectile.ammo : this.ammo, px, cupY - ch * 0.12, 25 * grow);
+  }
+
+  _drawCommander(g) {
+    if (!ready(this.commanderHd)) return;
+    const h = H * 0.4, w = h * this.commanderHd.naturalWidth / this.commanderHd.naturalHeight;
+    const x = W * 0.655, y = H * 0.975;
+    softShadow(g, x, y - 6, w * 0.62, 15, 0.7, '10, 14, 6');
+    g.drawImage(this.commanderHd, x - w / 2, y - h, w, h);
+  }
+
+  getHud() {
+    const wind = Math.round(this.wind), zone = this.greenZone(), g = this.garrison;
+    return {
+      left: { title: `Castle wall ${Math.round(this.wallHp)}%`, bar: { v: this.wallHp / 100, color: '#a08a5e' } },
+      mid: { title: `Siege of ${this.castleName}`, sub: `Day ${Math.min(this.day, this.maxDays)} of ${this.maxDays} · ${wind ? `Wind ${Math.abs(wind)} ${Math.abs(wind) === 1 ? 'knot' : 'knots'} ${wind > 0 ? '→' : '←'}` : 'No wind'}` },
+      right: { title: 'Garrison', sub: `${g.soldiers} ${g.soldiers === 1 ? 'soldier' : 'soldiers'}, ${g.knights} ${g.knights === 1 ? 'knight' : 'knights'}` },
+      meter: { v: this.power, lo: zone.lo, hi: zone.hi, label: `Angle ${Math.round(this.angle)}°` },
+      banner: this.banner
+    };
   }
 
   render() {
-    const g = this.ctx;
-    const W = this.canvas.width, H = this.canvas.height;
-    const img = this.artMode === 'amiga' ? this.bgAmiga : this.bgHd;
-
+    const amiga = this.artMode === 'amiga';
+    const g = this.view.begin(amiga);
     g.save();
-    if (this.shake > 0) g.translate((Math.random() - 0.5) * 24 * this.shake, (Math.random() - 0.5) * 18 * this.shake);
-    g.imageSmoothingEnabled = this.artMode !== 'amiga';
-    if (img.complete && img.naturalWidth) g.drawImage(img, 0, 0, W, H);
-    else { g.fillStyle = '#4a5844'; g.fillRect(0, 0, W, H); }
+    g.translate((Math.random() - 0.5) * 20 * this.shake, (Math.random() - 0.5) * 15 * this.shake);
+    drawBackdrop(g, amiga ? this.bgAmiga : this.bgHd, '#4a5844', amiga ? 0 : 12);
+    for (const s of this.scars) drawBreach(g, s);
+    if (this.plagued) puff(g, W * 0.46, H * 0.46, W * 0.26, '112, 160, 70', 0.24);
 
-    if (this.artMode !== 'amiga') {
-      g.fillStyle = 'rgba(255, 232, 180, 0.14)';
-      for (const m of this.motes) {
-        const mx = ((m.x + this.t * 0.012 * (this.wind >= 0 ? 1 : -1)) % 1 + 1) % 1 * W;
-        const my = (m.y + Math.sin(this.t + m.p) * 0.02) * H;
-        g.beginPath(); g.arc(mx, my, m.s, 0, Math.PI * 2); g.fill();
-      }
-    }
-
-    // Feathered scorch craters & breached masonry fissures on Norman fortress walls
-    for (const s of this.scars) {
-      const sx = s.x * W, sy = s.y * H;
-      const cg = g.createRadialGradient(sx, sy, 2, sx, sy, s.r * 1.45);
-      cg.addColorStop(0, 'rgba(14, 11, 9, 0.90)');
-      cg.addColorStop(0.55, 'rgba(34, 28, 24, 0.58)');
-      cg.addColorStop(1, 'rgba(34, 28, 24, 0)');
-      g.fillStyle = cg; g.beginPath(); g.arc(sx, sy, s.r * 1.45, 0, Math.PI * 2); g.fill();
-      g.strokeStyle = 'rgba(18, 14, 10, 0.85)'; g.lineWidth = 2.2;
-      g.beginPath();
-      g.moveTo(sx - s.r, sy - 4); g.lineTo(sx - 2, sy + 2); g.lineTo(sx + s.r * 0.9, sy + 9);
-      g.moveTo(sx + 2, sy - s.r * 0.8); g.lineTo(sx - 4, sy + s.r * 0.7);
-      g.stroke();
-    }
-
-    // Blazing Greek Fire tongues + warm orange firelight across the Norman ramparts
-    g.save();
-    g.globalCompositeOperation = 'lighter';
-    for (const f of this.fires) {
-      const fx = f.x * W, fy = f.y * H;
-      const fl = 1 + Math.sin(this.t * 19 + f.phase) * 0.22;
-      const fg = g.createRadialGradient(fx, fy - 8, 4, fx, fy - 12, 62 * fl);
-      fg.addColorStop(0, 'rgba(255, 248, 190, 0.92)');
-      fg.addColorStop(0.32, 'rgba(255, 118, 22, 0.65)');
-      fg.addColorStop(1, 'rgba(220, 38, 0, 0)');
-      g.fillStyle = fg; g.beginPath(); g.arc(fx, fy - 10, 62 * fl, 0, Math.PI * 2); g.fill();
+    g.save(); g.globalCompositeOperation = 'lighter';
+    for (const f of this.flames) {
+      const u = f.life / f.max;
+      puff(g, f.x, f.y, f.r * (0.4 + u), u > 0.6 ? '255, 206, 110' : u > 0.3 ? '255, 130, 36' : '200, 52, 12', 0.7 * Math.min(1, u * 1.6));
     }
     g.restore();
 
-    if (this.plagued) {
-      const pg = g.createRadialGradient(W * 0.48, H * 0.40, 20, W * 0.48, H * 0.40, W * 0.28);
-      pg.addColorStop(0, 'rgba(105, 215, 80, 0.26)');
-      pg.addColorStop(1, 'rgba(40, 130, 35, 0)');
-      g.fillStyle = pg; g.fillRect(0, 0, W, H);
-    }
-
-    // Volumetric smoke clouds
     for (const s of this.smoke) {
-      const al = Math.max(0, (s.life / s.maxLife) * s.alpha);
-      g.save();
-      if (s.additive) g.globalCompositeOperation = 'lighter';
-      const sg = g.createRadialGradient(s.x, s.y, 2, s.x, s.y, s.r);
-      sg.addColorStop(0, `rgba(${s.col[0]},${s.col[1]},${s.col[2]},${al})`);
-      sg.addColorStop(1, `rgba(${s.col[0]},${s.col[1]},${s.col[2]},0)`);
-      g.fillStyle = sg; g.beginPath(); g.arc(s.x, s.y, s.r, 0, Math.PI * 2); g.fill();
-      g.restore();
+      if (s.additive) { g.save(); g.globalCompositeOperation = 'lighter'; }
+      puff(g, s.x, s.y, s.r, s.col.join(', '), s.life / s.maxLife * s.alpha);
+      if (s.additive) g.restore();
     }
-
-    // In-flight granite boulder / luminous blazing Greek Fireball / plague cask!
-    if (this.projectile) {
-      const pr = this.projectile;
-      const u = Math.min(1, pr.t / pr.dur);
-      const px = (pr.startX + (pr.destX - pr.startX) * u) * W;
-      const py = (pr.startY + (pr.destY - pr.startY) * u) * H - Math.sin(u * Math.PI) * H * 0.34;
-      const rad = Math.max(6, 22 * (1 - u * 0.65));
-      if (pr.ammo === 'fire') {
-        this._drawGreekFireball(g, px, py, rad);
-      } else if (pr.ammo === 'disease') {
-        const dg = g.createRadialGradient(px, py, 2, px, py, rad * 2.2);
-        dg.addColorStop(0, '#d8ff9c'); dg.addColorStop(0.45, 'rgba(72,188,52,0.88)'); dg.addColorStop(1, 'rgba(30,120,24,0)');
-        g.fillStyle = dg; g.beginPath(); g.arc(px, py, rad * 2.2, 0, Math.PI * 2); g.fill();
-      } else if (this.boulderHd.complete && this.boulderHd.naturalWidth) {
-        g.save();
-        g.translate(px, py); g.rotate(u * 9);
-        g.drawImage(this.boulderHd, -rad, -rad, rad * 2, rad * 2);
-        g.restore();
-      }
-    }
-
-    // Flying stone rubble & incandescent sparks
     for (const r of this.rubble) {
       g.save(); g.translate(r.x, r.y); g.rotate(r.rot);
       g.globalAlpha = Math.min(1, r.life);
       g.fillStyle = r.col; g.fillRect(-r.w / 2, -r.h / 2, r.w, r.h);
       g.restore();
     }
-    g.save(); g.globalCompositeOperation = 'lighter';
+    g.save(); g.globalCompositeOperation = 'lighter'; g.lineWidth = amiga ? 4 : 2;
     for (const p of this.sparks) {
       g.globalAlpha = Math.min(1, p.life * 1.6);
-      g.strokeStyle = p.col; g.lineWidth = 2.4;
-      g.beginPath(); g.moveTo(p.x, p.y); g.lineTo(p.x - p.vx * 0.03, p.y - p.vy * 0.03); g.stroke();
+      g.strokeStyle = p.col;
+      g.beginPath(); g.moveTo(p.x, p.y); g.lineTo(p.x - p.vx * 0.025, p.y - p.vy * 0.025); g.stroke();
     }
     g.restore();
 
-    // Foreground high-res oak catapult + museum-grade oil-painted commander!
-    this._drawPaintedCatapult(g, W, H);
-
-    if (this.flash > 0) {
-      g.fillStyle = `rgba(255, 212, 132, ${this.flash * 0.25})`;
-      g.fillRect(0, 0, W, H);
+    if (!amiga) { this._drawEngine(g); this._drawCommander(g); }
+    if (this.projectile && this.projectile.t >= 0) {
+      const p = this._shotAt(this.projectile);
+      this._drawShot(g, this.projectile.ammo, p.x, p.y, p.r, p.u * 8);
     }
-
-    const vig = g.createRadialGradient(W * 0.5, H * 0.48, W * 0.28, W * 0.5, H * 0.5, W * 0.64);
-    vig.addColorStop(0, 'rgba(0,0,0,0)');
-    vig.addColorStop(1, 'rgba(8, 6, 4, 0.50)');
-    g.fillStyle = vig; g.fillRect(0, 0, W, H);
+    if (this.flash > 0) { g.fillStyle = `rgba(255, 212, 150, ${this.flash * 0.25})`; g.fillRect(0, 0, W, H); }
+    if (!amiga) vignette(g, 0.42);
     g.restore();
+    this.view.end();
+  }
+}
 
-    // Top Siege HUD bar
-    g.save();
-    g.fillStyle = 'rgba(14, 10, 7, 0.88)';
-    g.fillRect(0, 0, W, 62);
-    g.strokeStyle = '#d4a64c'; g.lineWidth = 1.5;
-    g.beginPath(); g.moveTo(0, 62); g.lineTo(W, 62); g.stroke();
+// A hole knocked in the masonry. Stones come away a course at a time, so the edge is stepped, not smooth.
+function makeBreach(x, y, r) {
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const rows = 9, ch = r * 1.75 / rows, left = [], right = [];
+  for (let i = 0; i < rows; i++) {
+    const v = (i + 0.5) / rows * 2 - 1, half = r * 1.08 * Math.sqrt(Math.max(0.05, 1 - v * v * 0.92));
+    const y0 = -r * 0.875 + i * ch, l = -half * rnd(0.72, 1.12), q = half * rnd(0.72, 1.12);
+    left.unshift([l, y0 + ch], [l + rnd(-1.5, 1.5), y0]);
+    right.push([q, y0], [q + rnd(-1.5, 1.5), y0 + ch]);
+  }
+  const stones = Array.from({ length: 26 }, () => {
+    const u = rnd(-1, 1);
+    return { x: u * r * 1.25, y: r * rnd(0.78, 1.12) + Math.abs(u) * r * 0.22, w: rnd(2.5, 7), h: rnd(2, 4.5), rot: rnd(-0.5, 0.5), c: rnd(0.62, 1.05) };
+  }).sort((p, q) => p.y - q.y);
+  const cracks = Array.from({ length: 6 }, () => {
+    let a = rnd(0, Math.PI * 2), px = Math.cos(a) * r * 0.9, py = Math.sin(a) * r * 0.75;
+    const pts = [[px, py]];
+    for (let i = 0; i < 3; i++) { a += rnd(-0.6, 0.6); px += Math.cos(a) * r * 0.26; py += Math.sin(a) * r * 0.24; pts.push([px, py]); }
+    return pts;
+  });
+  return { x, y, r, edge: [...right, ...left], cracks, stones, ch };
+}
 
-    g.fillStyle = '#fae19c'; g.font = 'bold 16px Georgia, serif'; g.textAlign = 'left';
-    g.fillText(`SIEGE OF ${this.castleName.toUpperCase()} CASTLE  ·  DAY ${Math.min(this.day, this.maxDays)} OF ${this.maxDays}`, 20, 26);
-    g.fillStyle = '#e5d4b3'; g.font = '600 12px system-ui, sans-serif';
-    g.fillText(`WALL INTEGRITY: ${Math.round(this.wallHp)}%   ·   GARRISON: ${this.garrison.soldiers} SOLDIERS, ${this.garrison.knights} KNIGHTS   ·   WIND: ${this.wind >= 0 ? '→' : '←'} ${Math.abs(Math.round(this.wind))} KT`, 20, 47);
-
-    const mx = W - 52, my = 96, mh = 190;
-    g.fillStyle = 'rgba(14, 10, 7, 0.86)';
-    g.fillRect(mx - 18, my - 24, 44, mh + 52);
-    g.strokeStyle = '#d4a64c'; g.lineWidth = 1.5; g.strokeRect(mx - 18, my - 24, 44, mh + 52);
-    g.fillStyle = '#fae19c'; g.font = 'bold 11px system-ui'; g.textAlign = 'center';
-    g.fillText('PWR', mx + 4, my - 8);
-    g.fillStyle = 'rgba(104, 228, 120, 0.34)';
-    g.fillRect(mx - 8, my + mh * 0.16, 24, mh * 0.26);
-    g.strokeStyle = '#8ef59d'; g.lineWidth = 1; g.strokeRect(mx - 8, my + mh * 0.16, 24, mh * 0.26);
-    const fillH = mh * this.power;
-    const pg = g.createLinearGradient(0, my + mh, 0, my);
-    pg.addColorStop(0, '#4ea346'); pg.addColorStop(0.65, '#f2c14e'); pg.addColorStop(1, '#de3c26');
-    g.fillStyle = pg; g.fillRect(mx - 7, my + mh - fillH, 22, fillH);
-    g.fillStyle = '#f5e2b8'; g.font = 'bold 12px system-ui'; g.fillText(`${Math.round(this.angle)}°`, mx + 4, my + mh + 20);
-
-    g.fillStyle = 'rgba(14, 10, 7, 0.88)';
-    g.fillRect(W * 0.07, H - 46, W * 0.86, 32);
-    g.strokeStyle = '#d4a64c'; g.strokeRect(W * 0.07, H - 46, W * 0.86, 32);
-    g.fillStyle = '#ffebb2'; g.font = 'bold 12.5px system-ui, sans-serif'; g.textAlign = 'center';
-    g.fillText(this.banner, W / 2, H - 25);
+function drawBreach(g, b) {
+  const path = (pts, dx = 0, dy = 0) => { g.beginPath(); pts.forEach(([x, y], i) => (i ? g.lineTo(x + dx, y + dy) : g.moveTo(x + dx, y + dy))); };
+  const r = b.r;
+  g.save();
+  g.translate(b.x, b.y);
+  // soot and dust around the wound
+  const soot = g.createRadialGradient(0, 0, r * 0.5, 0, 0, r * 1.7);
+  soot.addColorStop(0, 'rgba(26, 22, 17, 0.5)'); soot.addColorStop(1, 'rgba(26, 22, 17, 0)');
+  g.fillStyle = soot; g.fillRect(-r * 1.7, -r * 1.7, r * 3.4, r * 3.4);
+  g.strokeStyle = 'rgba(24, 21, 17, 0.7)'; g.lineWidth = 1.1; g.lineJoin = 'round';
+  for (const c of b.cracks) { path(c); g.stroke(); }
+  // thickness of the wall, catching light on the lower right
+  path(b.edge); g.closePath(); g.fillStyle = '#8d846e'; g.fill();
+  g.save();
+  g.clip();
+  path(b.edge, -r * 0.13, -r * 0.1); g.closePath();
+  const s = g.createLinearGradient(0, -r, 0, r);
+  s.addColorStop(0, '#0b0a08'); s.addColorStop(0.65, '#1b1713'); s.addColorStop(1, '#3b352b');
+  g.fillStyle = s; g.fill();
+  g.strokeStyle = 'rgba(20, 17, 13, 0.55)'; g.lineWidth = 1;
+  for (let y = -r * 0.875; y < r; y += b.ch) { g.beginPath(); g.moveTo(-r * 1.3, y); g.lineTo(r * 1.3, y); g.stroke(); }
+  g.restore();
+  path(b.edge); g.closePath(); g.strokeStyle = 'rgba(16, 13, 10, 0.75)'; g.lineWidth = 1.2; g.stroke();
+  for (const q of b.stones) {
+    g.save(); g.translate(q.x, q.y); g.rotate(q.rot);
+    g.fillStyle = 'rgba(14, 12, 8, 0.55)'; g.fillRect(-q.w / 2 + 0.8, -q.h / 2 + 1.4, q.w, q.h);
+    g.fillStyle = `rgb(${128 * q.c | 0}, ${120 * q.c | 0}, ${101 * q.c | 0})`; g.fillRect(-q.w / 2, -q.h / 2, q.w, q.h);
+    g.fillStyle = 'rgba(232, 222, 192, 0.28)'; g.fillRect(-q.w / 2, -q.h / 2, q.w, 1);
     g.restore();
   }
+  g.restore();
 }

@@ -1,88 +1,69 @@
 import { sound } from './audio.js';
+import { W, H, clamp, SceneView, loadImage, ready, drawBackdrop, softShadow, puff, vignette, dyeCloth } from './stage.js';
 
-// First-Person Ashby-de-la-Zouche Tournament Jousting Engine (60 FPS)
-// Zero vector puppets, zero stretched pixel blobs! Composites museum-grade 2026 oil-painted
-// charging warhorse & Norman knight with per-lord heraldry & gleaming embossed golden shield boss
-// straight down joust.jpg's sunlit dirt lane against your oil-painted fluted ash lance & steel vamplate!
+// First-person joust. The rider, his horse and his lance are separate cut-outs of the game's own paintings,
+// so he can be thrown from the saddle without taking the horse with him.
+const SPRITE = { w: 400, h: 1006, axisX: 262, bossX: 351, bossY: 468, chestX: 262, chestY: 720 };
+
 export class JoustGame {
   constructor(canvas, opts) {
+    this.view = new SceneView(canvas, 820);
     this.canvas = canvas;
-    this.ctx = canvas.getContext('2d');
     this.playerLord = opts.playerLord;
     this.opponent = opts.opponent;
     this.stakesText = opts.stakesText;
     this.artMode = opts.artMode || 'hd';
     this.onComplete = opts.onComplete;
 
-    this.bgHd = new Image(); this.bgHd.src = '/art/hd/joust.jpg';
-    this.bgAmiga = new Image(); this.bgAmiga.src = '/art/amiga/charge.png';
-
-    const heraldry = this._pickHeraldry(opts.opponent);
-    this.knightHd = new Image(); this.knightHd.src = `/art/hd/sprites/joust_knight_${heraldry}.png`;
-    this.knightAmiga = new Image(); this.knightAmiga.src = '/art/amiga/sprites/joust_knight_amiga.png';
-    this.lanceHd = new Image(); this.lanceHd.src = '/art/hd/sprites/joust_lance.png';
+    this.bgHd = loadImage('/art/hd/joust.jpg');
+    this.bgAmiga = loadImage('/art/amiga/charge.png');
+    this.riderHd = loadImage('/art/hd/sprites/joust_rider.png');
+    this.horseHd = loadImage('/art/hd/sprites/joust_horse.png');
+    this.horseBareHd = loadImage('/art/hd/sprites/joust_horse_bare.png');
+    this.lanceHd = loadImage('/art/hd/sprites/joust_lance_hd.png');
+    this.knightAmiga = loadImage('/art/amiga/sprites/joust_knight_amiga.png');
 
     this.phase = 'ready';
     this.pass = 1;
     this.maxPasses = 3;
     this.playerHits = 0;
     this.enemyHits = 0;
-    this.z = 1.0;
+    this.z = 1;
     this.t = 0;
-    this.gallopPhase = 0;
+    this.gallop = 0;
+    this.impactT = 0;
     this.impactTimer = 0;
     this.hitStop = 0;
     this.hoofTimer = 0;
     this.shake = 0;
     this.flash = 0;
-    this.bannerMsg = '';
     this.outcome = null;
-
-    this.aimX = 0.08;
-    this.aimY = -0.05;
-    this.targetAimX = 0.08;
-    this.targetAimY = -0.05;
+    this.bannerMsg = '';
+    this.aimX = this.targetAimX = 0.08;
+    this.aimY = this.targetAimY = -0.05;
     this.keys = {};
     this.particles = [];
     this.dust = [];
-    this.unhorseVel = { x: 0, y: 0, rot: 0, ox: 0, oy: 0, angle: 0 };
+    this.fall = null;
     this.playerUnhorsed = false;
     this.enemyUnhorsed = false;
 
     this._onKeyDown = e => {
       this.keys[e.code] = true;
-      if (e.code === 'Space' || e.code === 'Enter') {
-        e.preventDefault();
-        if (this.phase === 'ready') this.startCharge();
-      }
+      if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); this.startCharge(); }
+      if (e.code.startsWith('Arrow')) e.preventDefault();
     };
     this._onKeyUp = e => { this.keys[e.code] = false; };
     this._onMove = e => {
-      const r = this.canvas.getBoundingClientRect();
-      const nx = ((e.clientX - r.left) / r.width - 0.5) * 2;
-      const ny = ((e.clientY - r.top) / r.height - 0.5) * 2;
-      this.targetAimX = Math.max(-0.85, Math.min(0.85, nx));
-      this.targetAimY = Math.max(-0.7, Math.min(0.7, ny));
+      const p = this.view.toScene(e);
+      this.targetAimX = clamp((p.x - W / 2) / (W * 0.34), -0.85, 0.85);
+      this.targetAimY = clamp((p.y - H / 2) / (H * 0.34), -0.95, 0.95);
     };
-    this._onDown = e => {
-      this._onMove(e);
-      if (this.phase === 'ready') this.startCharge();
-    };
-
+    this._onDown = e => { this._onMove(e); this.startCharge(); };
     window.addEventListener('keydown', this._onKeyDown);
     window.addEventListener('keyup', this._onKeyUp);
-    this.canvas.addEventListener('pointermove', this._onMove);
-    this.canvas.addEventListener('pointerdown', this._onDown);
-  }
-
-  _pickHeraldry(opp) {
-    const col = (opp?.color || '').toLowerCase();
-    const id = opp?.id ?? -1;
-    if (col.includes('2d6') || col.includes('237') || col.includes('1f6') || id === 6) return 'emerald';
-    if (col.includes('6b2') || col.includes('5b2') || col.includes('733') || id === 8) return 'violet';
-    if (col.includes('b87') || col.includes('c48') || col.includes('a67') || id === 7) return 'gold';
-    if (col.includes('1f4') || col.includes('245') || col.includes('285') || id === 0 || id === 1) return 'royal';
-    return 'crimson';
+    canvas.addEventListener('pointermove', this._onMove);
+    canvas.addEventListener('pointerdown', this._onDown);
   }
 
   destroy() {
@@ -94,122 +75,157 @@ export class JoustGame {
 
   startCharge() {
     if (this.phase !== 'ready') return;
+    const aim = this.artMode === 'amiga' ? 'Aim for the cross on his shield.' : 'Hold your lance on the gold boss of his shield.';
     this.phase = 'charging';
-    this.z = 1.0;
+    this.z = 1;
     this.hoofTimer = 0;
-    this.enemyUnhorsed = false;
-    this.playerUnhorsed = false;
     this.particles = [];
     this.dust = [];
-    this.bannerMsg = `PASS ${this.pass} · STEADY YOUR LANCE ON THE GOLDEN SHIELD BOSS!`;
+    this.bannerMsg = this.pass > this.maxPasses
+      ? `The deciding pass! ${aim}`
+      : `Pass ${this.pass}. ${aim}`;
     sound.playHorn([67, 71, 74, 79]);
   }
 
-  _spawnSplinters(x, y, count = 30, gold = false) {
+  forfeit() {
+    if (!this.onComplete) return;
+    const cb = this.onComplete; this.onComplete = null;
+    this.phase = 'done';
+    cb({ result: 'lose', won: false, message: `You ride out of the lists. The field belongs to ${this.opponent.name}.` });
+  }
+
+  // Where the opponent stands on the painting, before the camera moves.
+  _knight() {
+    const prog = 1 - this.z;
+    const near = Math.pow(prog, 1.8);
+    const amiga = this.artMode === 'amiga';
+    const past = this.phase === 'impact' && !this.outcome ? Math.pow(this.impactT * 1.5, 1.6) : 0;
+    const h = H * (amiga ? 0.15 + near * 0.62 : 0.15 + near * 0.93) * (1 + past * 0.5);
+    const x = W * (0.552 - near * 0.012) - past * 520;
+    const feet = H * (0.555 + near * 0.375) + past * 90;
+    const w = h * (amiga ? 0.56 : SPRITE.w / SPRITE.h);
+    const bob = this.phase === 'charging' ? Math.abs(Math.sin(this.gallop)) * (2 + near * 13) : 0;
+    const at = (sx, sy) => ({ x: x + (sx - SPRITE.axisX) / SPRITE.h * h, y: feet - bob - (1 - sy / SPRITE.h) * h });
+    const boss = amiga ? { x: x + w * 0.14, y: feet - bob - h * 0.67 } : at(SPRITE.bossX, SPRITE.bossY);
+    const chest = amiga ? { x, y: feet - bob - h * 0.3 } : at(SPRITE.chestX, SPRITE.chestY);
+    return { x, feet, h, w, near, bob, boss, chest };
+  }
+
+  _camera() {
+    const riding = this.phase === 'charging' || this.phase === 'impact' || this.phase === 'done';
+    const prog = 1 - this.z;
+    return {
+      zoom: riding ? 1 + prog * 0.12 : 1,
+      dy: this.phase === 'charging' ? Math.sin(this.gallop) * 5 : 0
+    };
+  }
+
+  // The same transform the picture is drawn with, so what you see is what you hit.
+  _onScreen(p) {
+    const c = this._camera();
+    return { x: W / 2 + (p.x - W / 2) * c.zoom, y: H / 2 + c.dy + (p.y - H / 2) * c.zoom };
+  }
+
+  _tip() { return { x: W / 2 + this.aimX * W * 0.34, y: H / 2 + this.aimY * H * 0.34 }; }
+
+  _splinters(x, y, count, gold = false) {
     for (let i = 0; i < count; i++) {
-      const a = Math.random() * Math.PI * 2;
-      const sp = 140 + Math.random() * 480;
+      const a = Math.random() * Math.PI * 2, sp = 140 + Math.random() * 480;
       this.particles.push({
-        x, y,
-        vx: Math.cos(a) * sp,
-        vy: Math.sin(a) * sp - 140,
-        rot: Math.random() * 6.28,
-        vr: (Math.random() - 0.5) * 20,
-        len: 10 + Math.random() * 28,
-        thick: 2.5 + Math.random() * 3.5,
-        col: gold ? '#ffea94' : (i % 3 === 0 ? '#f0cf88' : i % 3 === 1 ? '#b8763c' : '#6e3d19'),
+        x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 140,
+        rot: Math.random() * 6.28, vr: (Math.random() - 0.5) * 20,
+        len: 9 + Math.random() * 26, thick: 2 + Math.random() * 3.5,
+        col: gold ? '#e9c465' : ['#c9a268', '#8f6233', '#5d3a1b'][i % 3],
         life: 0.75 + Math.random() * 0.7
       });
     }
   }
 
-  _getKnightGeometry(W, H) {
-    const prog = 1 - this.z;
-    const persp = Math.pow(prog, 1.65);
-    // Aligns straight down joust.jpg's sunlit dirt charging track right beside the wooden tilt barrier!
-    const feetX = W * (0.575 - prog * 0.025);
-    const feetY = H * (0.575 + persp * 0.305);
-    const drawH = H * (0.15 + persp * 0.56);
-    const aspect = this.artMode === 'amiga' ? 0.56 : (494 / 528);
-    const drawW = drawH * aspect;
-    // Exact center of the embossed golden shield boss on joust_knight_*.png (x ~ 0.495, y ~ 0.345 from top!)
-    const shieldX = this.artMode === 'amiga' ? (feetX + drawW * 0.14) : (feetX - drawW * 0.005);
-    const shieldY = this.artMode === 'amiga' ? (feetY - drawH * 0.67) : (feetY - drawH * 0.655);
-    const horseY = feetY - drawH * 0.36;
-    return { feetX, feetY, drawW, drawH, shieldX, shieldY, horseY, prog, persp };
-  }
-
   _evaluateImpact() {
-    const W = this.canvas.width, H = this.canvas.height;
-    const geo = this._getKnightGeometry(W, H);
-    const tipX = W * 0.5 + this.aimX * W * 0.34;
-    const tipY = H * 0.5 + this.aimY * H * 0.34;
+    const k = this._knight();
+    const boss = this._onScreen(k.boss), chest = this._onScreen(k.chest), tip = this._tip();
+    const dist = Math.hypot(tip.x - boss.x, tip.y - boss.y);
+    const pSkill = this.playerLord.jousting, eSkill = this.opponent.jousting;
+    const sweet = 40 + pSkill * 2.4;
+    const glance = 92 + pSkill * 3.4;
+    this.phase = 'impact';
+    this.impactT = 0;
 
-    const distShield = Math.hypot(tipX - geo.shieldX, tipY - geo.shieldY);
-    const distHorse = Math.hypot(tipX - geo.feetX, tipY - geo.horseY);
+    if (dist <= sweet) {
+      this.enemyUnhorsed = true;
+      this.fall = { x: 0, y: 0, vx: 150, vy: -300, rot: 0 };
+      this.hitStop = 0.09; this.shake = 1.1; this.flash = 0.8;
+      sound.playLanceCrash(true);
+      this._splinters(boss.x, boss.y, 44);
+      this._splinters(boss.x, boss.y, 14, true);
+      this.bannerMsg = `A perfect strike! ${this.opponent.short} is thrown from the saddle!`;
+      this.outcome = { result: 'win', won: true, message: `With a thunderous strike on the shield, you unhorse ${this.opponent.name}!` };
+      this.impactTimer = 2.6;
+      return;
+    }
 
-    if (distHorse < 62 && tipY > geo.feetY - geo.drawH * 0.44) {
+    if (dist > glance * 0.75 && Math.hypot((tip.x - chest.x) / 72, (tip.y - chest.y) / 135) < 1) {
       sound.playLanceCrash(false);
       sound.playCrowdCheer(true);
-      this.shake = 1.0;
-      this.flash = 0.5;
-      this._spawnSplinters(tipX, tipY, 24, false);
-      this.bannerMsg = 'FOUL BLOW! YOU STRUCK THE CHARGER — BANISHED IN DISGRACE!';
+      this.shake = 1; this.flash = 0.5;
+      this._splinters(tip.x, tip.y, 24);
+      this.bannerMsg = 'Foul blow! You struck his horse and are banished in disgrace!';
       this.outcome = { result: 'disgraced', won: false, message: 'Because you killed a horse you are banished from the tournament!' };
-      this.phase = 'impact';
       this.impactTimer = 2.6;
       return;
     }
 
-    const pSkill = this.playerLord.jousting;
-    const eSkill = this.opponent.jousting;
-    const sweetRadius = 46 + pSkill * 2.5;
-    const hitRadius = 96 + pSkill * 3.4;
-
-    if (distShield <= sweetRadius) {
-      this.enemyUnhorsed = true;
-      this.unhorseVel = { x: 210, y: -290, rot: 3.8, ox: 0, oy: 0, angle: 0 };
-      this.hitStop = 0.09;
-      this.shake = 1.15;
-      this.flash = 0.85;
-      sound.playLanceCrash(true);
-      this._spawnSplinters(geo.shieldX, geo.shieldY, 44, false);
-      this._spawnSplinters(geo.shieldX, geo.shieldY, 18, true);
-      this.bannerMsg = `MAGNIFICENT STRIKE! ${this.opponent.short.toUpperCase()} IS UNHORSED!`;
-      this.outcome = { result: 'win', won: true, message: `With a thunderous strike on the golden shield boss, you unhorse ${this.opponent.name}!` };
-      this.phase = 'impact';
-      this.impactTimer = 2.6;
-      return;
-    }
-
-    const enemyChance = Math.max(0.15, Math.min(0.68, (eSkill - pSkill) * 0.07 + 0.32));
-    if (distShield > hitRadius && Math.random() < enemyChance) {
+    if (dist > glance && Math.random() < clamp((eSkill - pSkill) * 0.07 + 0.32, 0.15, 0.68)) {
       this.playerUnhorsed = true;
-      this.hitStop = 0.08;
-      this.shake = 1.25;
-      this.flash = 0.7;
+      this.hitStop = 0.08; this.shake = 1.25; this.flash = 0.7;
       sound.playLanceCrash(true);
-      this._spawnSplinters(W * 0.5, H * 0.5, 36, false);
-      this.bannerMsg = `${this.opponent.short.toUpperCase()}'S LANCE CATCHES YOUR SHIELD — UNHORSED!`;
+      this._splinters(W / 2, H / 2, 36);
+      this.bannerMsg = `${this.opponent.short}’s lance finds your shield. You are unhorsed!`;
       this.outcome = { result: 'lose', won: false, message: `${this.opponent.name} shatters his lance squarely against your breastplate and unhorses you!` };
-      this.phase = 'impact';
       this.impactTimer = 2.5;
       return;
     }
 
-    sound.playLanceCrash(false);
-    this.shake = 0.65;
-    this.flash = 0.4;
-    this._spawnSplinters(tipX, tipY, 22, distShield <= hitRadius);
-    if (distShield <= hitRadius) {
+    if (dist <= glance) {
+      sound.playLanceCrash(false);
+      this.shake = 0.65; this.flash = 0.35;
+      this._splinters(tip.x, tip.y, 24);
       this.playerHits++;
-      this.bannerMsg = `GLANCING BLOW ON THE SHIELD! (${this.playerHits}–${this.enemyHits})`;
+      this.bannerMsg = 'A glancing blow on his shield. One point to you.';
+    } else if (Math.random() < 0.55) {
+      sound.playLanceCrash(false);
+      this.shake = 0.5;
+      this.enemyHits++;
+      this.bannerMsg = `Your lance goes wide and ${this.opponent.short} clips your shield. One point to him.`;
     } else {
-      if (Math.random() < 0.55) this.enemyHits++;
-      this.bannerMsg = `LANCE WIDE! REMOUNT FOR NEXT PASS (${this.playerHits}–${this.enemyHits})`;
+      sound.playCrowdCheer(true);
+      this.bannerMsg = 'Both lances go wide.';
     }
-    this.phase = 'impact';
-    this.impactTimer = 1.85;
+    this.impactTimer = 1.7;
+  }
+
+  _nextPass() {
+    const level = this.playerHits === this.enemyHits;
+    // Level after three passes: one more to decide it.
+    if (this.pass < this.maxPasses || (this.pass === this.maxPasses && level)) {
+      this.pass++;
+      this.z = 1;
+      this.phase = 'ready';
+      this.bannerMsg = this.pass > this.maxPasses
+        ? 'All square after three passes. One more will decide it: click, tap or press Space.'
+        : `Pass ${this.pass} of ${this.maxPasses}. Click, tap or press Space to charge.`;
+      return;
+    }
+    this.phase = 'done';
+    const score = `${this.playerHits}–${this.enemyHits}`;
+    const won = this.playerHits > this.enemyHits;
+    const cb = this.onComplete; this.onComplete = null;
+    cb?.({
+      result: won ? 'win' : level ? 'draw' : 'lose', won,
+      message: won ? `The judges give you the match on points (${score}) over ${this.opponent.name}!`
+        : level ? `The judges cannot separate you and ${this.opponent.name} (${score}). Honours are even.`
+          : `${this.opponent.name} takes the match on points (${score}).`
+    });
   }
 
   step(dt) {
@@ -218,284 +234,171 @@ export class JoustGame {
     this.flash = Math.max(0, this.flash - dt * 3.2);
     if (this.hitStop > 0) { this.hitStop -= dt; return; }
 
-    const spd = 1.25;
-    if (this.keys.ArrowLeft || this.keys.KeyA) this.targetAimX = Math.max(-0.85, this.targetAimX - spd * dt);
-    if (this.keys.ArrowRight || this.keys.KeyD) this.targetAimX = Math.min(0.85, this.targetAimX + spd * dt);
-    if (this.keys.ArrowUp || this.keys.KeyW) this.targetAimY = Math.max(-0.7, this.targetAimY - spd * dt);
-    if (this.keys.ArrowDown || this.keys.KeyS) this.targetAimY = Math.min(0.7, this.targetAimY + spd * dt);
+    const k = this.keys, spd = 1.25 * dt;
+    if (k.ArrowLeft || k.KeyA) this.targetAimX = Math.max(-0.85, this.targetAimX - spd);
+    if (k.ArrowRight || k.KeyD) this.targetAimX = Math.min(0.85, this.targetAimX + spd);
+    if (k.ArrowUp || k.KeyW) this.targetAimY = Math.max(-0.95, this.targetAimY - spd);
+    if (k.ArrowDown || k.KeyS) this.targetAimY = Math.min(0.95, this.targetAimY + spd);
+    const sway = this.phase === 'charging' ? Math.max(0.03, 0.14 - this.playerLord.jousting * 0.011) : 0.014;
+    const ease = Math.min(1, dt * 11);
+    this.aimX += (this.targetAimX + Math.sin(this.t * 6.8) * sway - this.aimX) * ease;
+    this.aimY += (this.targetAimY + Math.cos(this.t * 11.4) * sway * 1.2 - this.aimY) * ease;
 
-    const swayAmp = this.phase === 'charging' ? Math.max(0.025, 0.135 - this.playerLord.jousting * 0.011) : 0.014;
-    const swayX = Math.sin(this.t * 6.8) * swayAmp;
-    const swayY = Math.cos(this.t * 11.4) * swayAmp * 0.9;
-    this.aimX += (this.targetAimX + swayX - this.aimX) * Math.min(1, dt * 11);
-    this.aimY += (this.targetAimY + swayY - this.aimY) * Math.min(1, dt * 11);
-
-    for (const p of this.particles) {
-      p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 680 * dt;
-      p.rot += p.vr * dt; p.life -= dt;
-    }
+    for (const p of this.particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 680 * dt; p.rot += p.vr * dt; p.life -= dt; }
     this.particles = this.particles.filter(p => p.life > 0);
-    for (const d of this.dust) {
-      d.x += d.vx * dt; d.y += d.vy * dt; d.r += d.grow * dt; d.life -= dt;
-    }
+    for (const d of this.dust) { d.x += d.vx * dt; d.y += d.vy * dt; d.r += d.grow * dt; d.life -= dt; }
     this.dust = this.dust.filter(d => d.life > 0).slice(-60);
 
     if (this.phase === 'charging') {
-      const speed = 0.25 + (1 - this.z) * 0.27;
-      this.z -= speed * dt;
-      this.gallopPhase += dt * (9.5 + (1 - this.z) * 5.0);
+      const prog = 1 - this.z;
+      this.z -= (0.25 + prog * 0.27) * dt;
+      this.gallop += dt * (13 + prog * 6);
       this.hoofTimer -= dt;
       if (this.hoofTimer <= 0) {
-        this.hoofTimer = 0.24 - (1 - this.z) * 0.08;
-        sound.playHooves(0.55 + (1 - this.z) * 0.45, 0.92 + (1 - this.z) * 0.22);
-        const W = this.canvas.width, H = this.canvas.height;
-        const geo = this._getKnightGeometry(W, H);
-        for (let k = 0; k < 4; k++) {
+        this.hoofTimer = 0.24 - prog * 0.08;
+        sound.playHooves(0.55 + prog * 0.45, 0.92 + prog * 0.22);
+        const n = this._knight();
+        for (let i = 0; i < 4; i++) {
           this.dust.push({
-            x: geo.feetX + (Math.random() - 0.5) * geo.drawW * 0.52,
-            y: geo.feetY - 6 + Math.random() * 12,
-            vx: 28 + Math.random() * 62,
-            vy: -14 - Math.random() * 26,
-            r: 10 + geo.persp * 30, grow: 30,
-            life: 0.78 + Math.random() * 0.42, maxLife: 1.2
+            x: n.x + (Math.random() - 0.5) * n.w * 0.7, y: n.feet - Math.random() * 8,
+            vx: (Math.random() - 0.5) * 60, vy: -10 - Math.random() * 24,
+            r: 5 + n.near * 30, grow: 14 + n.near * 26, life: 0.7 + Math.random() * 0.4, max: 1.1
           });
         }
       }
-      if (this.z <= 0) {
-        this.z = 0;
-        this._evaluateImpact();
-      }
+      if (this.z <= 0) { this.z = 0; this._evaluateImpact(); }
     } else if (this.phase === 'impact') {
-      if (this.enemyUnhorsed) {
-        this.unhorseVel.ox += this.unhorseVel.x * dt;
-        this.unhorseVel.oy += this.unhorseVel.y * dt;
-        this.unhorseVel.y += 620 * dt;
-        this.unhorseVel.angle += this.unhorseVel.rot * dt;
+      this.impactT += dt;
+      if (this.fall) {
+        const f = this.fall;
+        f.vy += 760 * dt;
+        f.x += f.vx * dt; f.y += f.vy * dt;
+        f.rot = Math.min(1.5, f.rot + dt * 1.9);
+        if (f.y > 150) {
+          if (!f.down) {
+            f.down = true;
+            sound.playHitFlesh();
+            const n = this._knight();
+            for (let i = 0; i < 12; i++) this.dust.push({ x: n.x + f.x + (Math.random() - 0.5) * 220, y: n.feet - 6, vx: (Math.random() - 0.5) * 130, vy: -20 - Math.random() * 40, r: 26, grow: 50, life: 1.1, max: 1.1 });
+          }
+          f.y = 150; f.vy = 0; f.vx *= 0.86; f.rot = 1.5;
+        }
       }
       this.impactTimer -= dt;
       if (this.impactTimer <= 0) {
         if (this.outcome) {
           this.phase = 'done';
-          if (this.onComplete) this.onComplete(this.outcome);
-        } else if (this.pass >= this.maxPasses) {
-          const won = this.playerHits >= this.enemyHits;
-          this.phase = 'done';
-          if (this.onComplete) {
-            this.onComplete({
-              result: won ? 'win' : 'lose',
-              won,
-              message: won
-                ? `By judges' acclaim after three thrilling passes (${this.playerHits}–${this.enemyHits}), you best ${this.opponent.name}!`
-                : `${this.opponent.name} takes the match on broken lances (${this.playerHits}–${this.enemyHits}).`
-            });
-          }
-        } else {
-          this.pass++;
-          this.z = 1.0;
-          this.phase = 'ready';
-          this.bannerMsg = `PASS ${this.pass} OF ${this.maxPasses} · CLICK OR PRESS SPACE TO CHARGE!`;
-        }
+          const cb = this.onComplete; this.onComplete = null;
+          cb?.(this.outcome);
+        } else this._nextPass();
       }
     }
   }
 
-  _drawPaintedOpponent(g, W, H) {
-    const geo = this._getKnightGeometry(W, H);
-    const gallopBob = this.phase === 'charging' ? Math.abs(Math.sin(this.gallopPhase * 1.45)) * (3.5 + geo.persp * 14) : 0;
-    const gallopTilt = this.phase === 'charging' ? Math.sin(this.gallopPhase * 1.45) * 0.032 : 0;
+  _drawKnight(g) {
+    const k = this._knight();
+    softShadow(g, k.x + k.h * 0.05, k.feet - k.h * 0.012, k.h * 0.24, k.h * 0.055, 0.62, '30, 21, 10');
+    for (const d of this.dust) puff(g, d.x, d.y, d.r, '205, 178, 130', (d.life / d.max) * 0.4);
 
-    // 1. Rich grounded golden-hour cast shadow stretching right onto the dirt track (matches fence shadows in joust.jpg!)
-    g.save();
-    const shX = geo.feetX + geo.drawW * 0.16;
-    const shY = geo.feetY - 6;
-    const shRx = geo.drawW * 0.52;
-    const shRy = Math.max(8, geo.drawH * 0.095);
-    const shG = g.createRadialGradient(shX, shY, 6, shX, shY, shRx);
-    shG.addColorStop(0, 'rgba(28, 19, 9, 0.74)');
-    shG.addColorStop(0.58, 'rgba(34, 24, 11, 0.42)');
-    shG.addColorStop(1, 'rgba(34, 24, 11, 0)');
-    g.fillStyle = shG;
-    g.beginPath();
-    g.ellipse(shX, shY, shRx, shRy, -0.05, 0, Math.PI * 2);
-    g.fill();
-    g.restore();
-
-    // 2. Volumetric sunlit dust clouds billowing behind the charger's hooves
-    for (const d of this.dust) {
-      const a = Math.max(0, (d.life / d.maxLife) * 0.44);
-      const dg = g.createRadialGradient(d.x, d.y, 2, d.x, d.y, d.r);
-      dg.addColorStop(0, `rgba(218, 190, 138, ${a})`);
-      dg.addColorStop(1, 'rgba(196, 168, 118, 0)');
-      g.fillStyle = dg;
-      g.beginPath(); g.arc(d.x, d.y, d.r, 0, Math.PI * 2); g.fill();
-    }
-
-    // 3. Draw museum-grade 2026 oil-painted charging knight (or classic 6-frame Jim Sachs sprite in Amiga mode!)
     if (this.artMode === 'amiga') {
-      if (this.knightAmiga.complete && this.knightAmiga.naturalWidth) {
-        const fw = this.knightAmiga.naturalWidth / 6, fh = this.knightAmiga.naturalHeight;
-        const fi = this.phase === 'charging' ? (Math.floor(this.gallopPhase) % 5) : 0;
-        g.save();
-        g.imageSmoothingEnabled = false;
-        g.drawImage(this.knightAmiga, fi * fw, 0, fw, fh, geo.feetX - geo.drawW * 0.5, geo.feetY - geo.drawH - gallopBob, geo.drawW, geo.drawH);
-        g.restore();
-      }
+      if (!ready(this.knightAmiga)) return;
+      const fw = this.knightAmiga.naturalWidth / 6, fh = this.knightAmiga.naturalHeight;
+      const fi = this.phase === 'charging' ? Math.floor(this.gallop * 0.8) % 5 : 0;
+      g.save();
+      if (this.fall) { g.translate(k.x + this.fall.x, k.feet - k.h * 0.4 + this.fall.y); g.rotate(this.fall.rot); g.translate(-k.x, -(k.feet - k.h * 0.4)); }
+      g.drawImage(this.knightAmiga, fi * fw, 0, fw, fh, k.x - k.w / 2, k.feet - k.h - k.bob, k.w, k.h);
+      g.restore();
       return;
     }
 
-    if (this.knightHd.complete && this.knightHd.naturalWidth) {
-      const img = this.knightHd;
-      const dx = geo.feetX - geo.drawW * 0.5;
-      const dy = geo.feetY - geo.drawH - gallopBob;
-
-      g.save();
-      g.imageSmoothingEnabled = true;
-      if (this.enemyUnhorsed) {
-        // Dramatic slow-mo split: unhorsed armored knight catapults backward while warhorse bolts past!
-        g.save();
-        g.translate(geo.feetX + this.unhorseVel.ox, geo.feetY - geo.drawH * 0.62 + this.unhorseVel.oy);
-        g.rotate(this.unhorseVel.angle);
-        g.drawImage(img, 0, 0, img.naturalWidth, img.naturalHeight * 0.50, -geo.drawW * 0.5, -geo.drawH * 0.35, geo.drawW, geo.drawH * 0.50);
-        g.restore();
-        g.globalAlpha = Math.max(0.25, this.impactTimer / 2.6);
-        g.drawImage(img, 0, img.naturalHeight * 0.36, img.naturalWidth, img.naturalHeight * 0.64, dx - 38 * (2.6 - this.impactTimer), dy + geo.drawH * 0.36, geo.drawW, geo.drawH * 0.64);
-      } else {
-        // Dynamic galloping rocking & breathing stretch-squash so our real oil-painted destrier feels thunderously alive!
-        const stretchY = this.phase === 'charging' ? (1 + Math.sin(this.gallopPhase * 1.45) * 0.028) : 1;
-        g.translate(geo.feetX, geo.feetY - gallopBob);
-        g.rotate(gallopTilt);
-        g.scale(1 / Math.sqrt(stretchY), stretchY);
-        if (this.z > 0.4) g.globalAlpha = 0.88 + (1 - this.z) * 0.12;
-        g.drawImage(img, -geo.drawW * 0.5, -geo.drawH, geo.drawW, geo.drawH);
-      }
-      g.restore();
-
-      // Subtle sunlit golden specular glint pulsing on the embossed golden shield boss!
-      if (this.phase === 'charging' && !this.enemyUnhorsed && geo.prog > 0.25) {
-        const pulse = 0.5 + 0.5 * Math.sin(this.t * 11);
-        g.save();
-        g.globalCompositeOperation = 'lighter';
-        const sg = g.createRadialGradient(geo.shieldX, geo.shieldY - gallopBob, 2, geo.shieldX, geo.shieldY - gallopBob, 16 + geo.persp * 26);
-        sg.addColorStop(0, `rgba(255, 246, 192, ${0.46 * pulse})`);
-        sg.addColorStop(1, 'rgba(255, 205, 95, 0)');
-        g.fillStyle = sg;
-        g.beginPath(); g.arc(geo.shieldX, geo.shieldY - gallopBob, 16 + geo.persp * 26, 0, Math.PI * 2); g.fill();
-        g.restore();
-      }
-    }
-  }
-
-  _drawPaintedLance(g, W, H) {
-    const tipX = W * 0.5 + this.aimX * W * 0.34;
-    const tipY = H * 0.5 + this.aimY * H * 0.34;
-    const baseX = W * 0.90;
-    const baseY = H * 1.04;
-
+    const rider = dyeCloth(this.riderHd, this.opponent.color || '#9c2424');
+    if (!rider || !ready(this.horseHd)) return;
+    const s = k.h / SPRITE.h;
+    const put = (img) => g.drawImage(img, -SPRITE.axisX * s, -k.h, SPRITE.w * s, k.h);
     g.save();
-    g.strokeStyle = 'rgba(255, 236, 156, 0.84)';
-    g.lineWidth = 1.8;
-    g.beginPath(); g.arc(tipX, tipY, 15, 0, Math.PI * 2); g.stroke();
-    g.beginPath();
-    g.moveTo(tipX - 23, tipY); g.lineTo(tipX - 8, tipY);
-    g.moveTo(tipX + 8, tipY); g.lineTo(tipX + 23, tipY);
-    g.moveTo(tipX, tipY - 23); g.lineTo(tipX, tipY - 8);
-    g.moveTo(tipX, tipY + 8); g.lineTo(tipX, tipY + 23);
-    g.stroke();
-
-    const dx = baseX - tipX;
-    const dy = baseY - tipY;
-    const dist = Math.hypot(dx, dy);
-    const ang = Math.atan2(dy, dx);
-
-    if (this.lanceHd.complete && this.lanceHd.naturalWidth) {
+    g.translate(k.x, k.feet - k.bob);
+    if (this.phase === 'charging') g.rotate(Math.sin(this.gallop) * 0.02);
+    if (!this.fall) {
+      put(rider); put(this.horseHd);
+    } else {
+      // The riderless horse canters off to the left while the knight comes down behind it.
+      const run = this.impactT;
       g.save();
-      g.translate(tipX, tipY);
-      g.rotate(ang);
-      const drawLen = Math.max(360, dist * 1.08);
-      const drawH = drawLen * (this.lanceHd.naturalHeight / this.lanceHd.naturalWidth);
-      g.shadowColor = 'rgba(12, 8, 4, 0.45)';
-      g.shadowBlur = 14;
-      g.shadowOffsetY = 7;
-      g.drawImage(this.lanceHd, -drawLen * 0.028, -drawH * 0.5, drawLen, drawH);
+      g.translate(this.fall.x + 40, this.fall.y - k.h * 0.42);
+      g.rotate(this.fall.rot);
+      g.translate(0, k.h * 0.52);
+      put(rider);
       g.restore();
+      g.translate(-run * run * 230, run * run * 34 - Math.abs(Math.sin(run * 11)) * 12);
+      g.scale(1 + run * 0.22, 1 + run * 0.22);
+      put(this.horseBareHd);
     }
-
-    const vis = g.createRadialGradient(W * 0.5, H * 0.5, Math.min(W, H) * 0.36, W * 0.5, H * 0.5, Math.hypot(W, H) * 0.56);
-    vis.addColorStop(0, 'rgba(0,0,0,0)');
-    vis.addColorStop(0.82, 'rgba(10, 8, 6, 0.22)');
-    vis.addColorStop(1, 'rgba(4, 4, 6, 0.84)');
-    g.fillStyle = vis;
-    g.fillRect(0, 0, W, H);
     g.restore();
   }
 
-  render() {
-    const g = this.ctx;
-    const W = this.canvas.width, H = this.canvas.height;
-    const img = this.artMode === 'amiga' ? this.bgAmiga : this.bgHd;
-
+  _drawLance(g) {
+    const tip = this._tip();
+    const bx = W * 0.9, by = H * 1.1;
+    const dist = Math.hypot(bx - tip.x, by - tip.y), ang = Math.atan2(by - tip.y, bx - tip.x);
+    if (this.artMode === 'amiga') {
+      g.save(); g.translate(tip.x, tip.y); g.rotate(ang);
+      for (const [y, h, c] of [[-1, 1, '#ccaa77'], [0, 1, '#885522']]) {
+        g.fillStyle = c; g.beginPath(); g.moveTo(0, 0); g.lineTo(dist, y * 26); g.lineTo(dist, (y + h) * 26); g.closePath(); g.fill();
+      }
+      g.fillStyle = '#aaaaaa'; g.beginPath(); g.moveTo(dist * 0.78, -18); g.lineTo(dist * 0.88, -70); g.lineTo(dist * 0.88, 70); g.lineTo(dist * 0.78, 18); g.closePath(); g.fill();
+      g.restore();
+    } else if (ready(this.lanceHd)) {
+      const len = dist * 1.1, h = len * this.lanceHd.naturalHeight / this.lanceHd.naturalWidth;
+      g.save();
+      g.translate(tip.x, tip.y);
+      g.rotate(ang);
+      g.shadowColor = 'rgba(14, 9, 4, 0.5)'; g.shadowBlur = 16; g.shadowOffsetY = 9;
+      g.drawImage(this.lanceHd, 0, -h / 2, len, h);
+      g.restore();
+    }
     g.save();
-    const prog = 1 - this.z;
-    const zoom = 1 + (this.phase === 'charging' ? prog * 0.16 : 0);
-    const bobY = this.phase === 'charging' ? Math.sin(this.gallopPhase * 1.45) * 5.5 : 0;
-    const shX = this.shake ? (Math.random() - 0.5) * 28 * this.shake : 0;
-    const shY = this.shake ? (Math.random() - 0.5) * 28 * this.shake : 0;
-    const tilt = this.playerUnhorsed ? Math.min(0.68, (2.5 - this.impactTimer) * 0.72) : 0;
+    g.strokeStyle = 'rgba(255, 238, 176, 0.9)';
+    g.lineWidth = this.view.pixel ? 4 : 2;
+    g.beginPath(); g.arc(tip.x, tip.y, 16, 0, Math.PI * 2);
+    for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { g.moveTo(tip.x + a * 9, tip.y + b * 9); g.lineTo(tip.x + a * 25, tip.y + b * 25); }
+    g.stroke();
+    g.restore();
+  }
 
-    g.translate(W / 2 + shX, H / 2 + bobY + shY);
-    g.rotate(tilt);
-    g.scale(zoom, zoom);
+  getHud() {
+    return {
+      left: { title: this.playerLord.short, sub: `${this.playerHits} ${this.playerHits === 1 ? 'point' : 'points'}` },
+      mid: { title: 'Ashby-de-la-Zouche', sub: `${this.pass > this.maxPasses ? 'Deciding pass' : `Pass ${this.pass} of ${this.maxPasses}`} · ${this.stakesText}` },
+      right: { title: this.opponent.short, sub: `${this.enemyHits} ${this.enemyHits === 1 ? 'point' : 'points'}` },
+      banner: this.bannerMsg || 'Click, tap or press Space to lower your lance and charge.'
+    };
+  }
+
+  render() {
+    const amiga = this.artMode === 'amiga';
+    const g = this.view.begin(amiga);
+    g.save();
+    const c = this._camera();
+    const jx = (Math.random() - 0.5) * 26 * this.shake, jy = (Math.random() - 0.5) * 26 * this.shake;
+    g.translate(W / 2 + jx, H / 2 + c.dy + jy);
+    if (this.playerUnhorsed) { const f = Math.min(1, this.impactT * 0.9); g.rotate(f * 0.62); g.translate(0, f * 60); g.scale(1 + f * 0.35, 1 + f * 0.35); }
+    g.scale(c.zoom, c.zoom);
     g.translate(-W / 2, -H / 2);
-
-    g.imageSmoothingEnabled = this.artMode !== 'amiga';
-    if (img.complete && img.naturalWidth) g.drawImage(img, 0, 0, W, H);
-    else { g.fillStyle = '#4e7844'; g.fillRect(0, 0, W, H); }
-
-    this._drawPaintedOpponent(g, W, H);
+    drawBackdrop(g, amiga ? this.bgAmiga : this.bgHd, '#4e7844', amiga ? 0 : 22);
+    this._drawKnight(g);
+    g.restore();
 
     for (const p of this.particles) {
       g.save();
-      g.translate(p.x, p.y);
-      g.rotate(p.rot);
-      g.globalAlpha = Math.max(0, Math.min(1, p.life));
+      g.translate(p.x, p.y); g.rotate(p.rot);
+      g.globalAlpha = clamp(p.life, 0, 1);
       g.fillStyle = p.col;
       g.fillRect(-p.len / 2, -p.thick / 2, p.len, p.thick);
       g.restore();
     }
-
-    if (this.flash > 0) {
-      g.fillStyle = `rgba(255, 240, 190, ${this.flash * 0.32})`;
-      g.fillRect(0, 0, W, H);
-    }
-    g.restore();
-
-    if (!this.playerUnhorsed) this._drawPaintedLance(g, W, H);
-
-    // Top tournament header bar
-    g.save();
-    g.fillStyle = 'rgba(18, 12, 8, 0.86)';
-    g.fillRect(0, 0, W, 56);
-    g.strokeStyle = '#d4a64c';
-    g.lineWidth = 1.5;
-    g.beginPath(); g.moveTo(0, 56); g.lineTo(W, 56); g.stroke();
-
-    g.fillStyle = '#fae19c';
-    g.font = 'bold 16px Georgia, serif';
-    g.textAlign = 'left';
-    g.fillText(`ASHBY-DE-LA-ZOUCHE  ·  ${this.playerLord.short} vs ${this.opponent.name}`, 18, 25);
-    g.fillStyle = '#dfd0b0';
-    g.font = '600 11.5px system-ui, sans-serif';
-    g.fillText(`STAKES: ${this.stakesText}  ·  PASS ${this.pass} OF ${this.maxPasses}  ·  SCORE ${this.playerHits}–${this.enemyHits}`, 18, 44);
-
-    const msg = this.bannerMsg || (this.phase === 'ready' ? 'CLICK OR PRESS SPACE TO LOWER LANCE & CHARGE!' : 'AIM GOLDEN CROSSHAIR AT THE GOLDEN SHIELD BOSS!');
-    g.fillStyle = 'rgba(16, 10, 6, 0.88)';
-    g.fillRect(W * 0.12, H - 54, W * 0.76, 38);
-    g.strokeStyle = '#d9ae59';
-    g.strokeRect(W * 0.12, H - 54, W * 0.76, 38);
-    g.fillStyle = '#ffebb2';
-    g.font = 'bold 13px system-ui, sans-serif';
-    g.textAlign = 'center';
-    g.fillText(msg, W / 2, H - 30);
-    g.restore();
+    if (!this.playerUnhorsed && this.phase !== 'done') this._drawLance(g);
+    if (!amiga) vignette(g, 0.42);
+    if (this.flash > 0) { g.fillStyle = `rgba(255, 240, 200, ${this.flash * 0.3})`; g.fillRect(0, 0, W, H); }
+    this.view.end();
   }
 }

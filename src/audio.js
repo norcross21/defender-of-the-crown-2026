@@ -2,6 +2,22 @@ import { AMIGA } from './data/amiga.js';
 
 // Hybrid 2026 Medieval Orchestral + 1986 Amiga Paula Web Audio Engine
 // Includes genuine decoded 1986 Amiga PCM samples (KaKlop.Data & Clang.Dat)
+// The original 1986 score, rendered from the note data on the game's own disks by tools/render_original_music.py.
+// loop: seconds to repeat between (printed by that program), true for the whole file, false to play once.
+// Music sits lower under a fight, so the hooves and blades are heard. The disks hold no tune for the map.
+const RECORDED = {
+  intro: { loop: true, gain: 0.6 },
+  tour: { loop: [3, 39.16], gain: 0.45 },
+  swords: { loop: [3, 141.24], gain: 0.4 },
+  siege: { loop: [3, 49.44], gain: 0.4 },
+  battle: { loop: [3, 27.78399], gain: 0.4 },
+  robin: { loop: [3, 19.96], gain: 0.5 },
+  love: { loop: [3, 133.36599], gain: 0.55, start: 1.9 }, // the score opens with two silent seconds
+  victory: { loop: false, gain: 0.7 },
+  defeat: { loop: false, gain: 0.7 }
+};
+const DECODED_KEPT = 3; // two minutes of music is about 50 MB once decoded, too much to keep every tune on a phone
+
 class SoundEngine {
   constructor() {
     this.ctx = null;
@@ -15,6 +31,9 @@ class SoundEngine {
     this.currentTheme = null;
     this.seqTimer = null;
     this.stepIdx = 0;
+    this.files = new Map();   // url -> promise of the file's bytes
+    this.decoded = new Map(); // url -> promise of playable audio (the latest few)
+    this.recording = null;
   }
 
   init() {
@@ -58,6 +77,9 @@ class SoundEngine {
     // Decode authentic 1986 Amiga 8-bit signed PCM samples (KaKlop.Data & Clang.Dat)
     this.pcm.hooves = this._decodeAmigaPcm(AMIGA.pcm.hooves, 11025);
     this.pcm.clang = this._decodeAmigaPcm(AMIGA.pcm.clang, 12500);
+
+    // Browsers stay silent until the first click, so start whatever this screen asked for before then.
+    if (this.currentTheme) this.playTheme(this.currentTheme, true);
   }
 
   _decodeAmigaPcm(b64, rate) {
@@ -85,6 +107,8 @@ class SoundEngine {
 
   toggleMix() {
     this.amigaMix = !this.amigaMix;
+    const rec = this.recording;
+    if (rec) this._playRecording(this.currentTheme, this._position(rec));
     return this.amigaMix;
   }
 
@@ -187,14 +211,80 @@ class SoundEngine {
     }
   }
 
-  playTheme(name) {
-    if (this.currentTheme === name) return;
+  // Fetch a recorded theme early, so it starts the moment it is wanted.
+  preload(name) {
+    if (!RECORDED[name]) return;
+    const url = `/audio/${name}-${this.amigaMix ? '1986' : 'hd'}.m4a`;
+    if (!this.files.has(url)) {
+      const bytes = fetch(url).then(r => { if (!r.ok) throw new Error(`${url}: ${r.status}`); return r.arrayBuffer(); });
+      bytes.catch(() => this.files.delete(url));
+      this.files.set(url, bytes);
+    }
+    return url;
+  }
+
+  // Where in the file a recording has got to, allowing for the times it has gone round.
+  _position(rec) {
+    if (!rec.source) return rec.offset;
+    const t = this.ctx.currentTime - rec.began, { loopStart, loopEnd, buffer } = rec.source;
+    if (rec.loop === true) return t % buffer.duration;
+    return rec.loop && t > loopEnd ? loopStart + (t - loopStart) % (loopEnd - loopStart) : t;
+  }
+
+  async _playRecording(name, offset = 0) {
+    this._stopRecording();
+    const { loop, gain } = RECORDED[name];
+    const rec = this.recording = { source: null, began: 0, offset, loop };
+    try {
+      const url = this.preload(name);
+      if (!this.decoded.has(url)) {
+        const audio = this.files.get(url).then(bytes => this.ctx.decodeAudioData(bytes.slice(0))); // decoding uses its bytes up
+        audio.catch(() => { this.decoded.delete(url); this.files.delete(url); });
+        this.decoded.set(url, audio);
+      }
+      const wanted = this.decoded.get(url);
+      this.decoded.delete(url); this.decoded.set(url, wanted); // latest last
+      while (this.decoded.size > DECODED_KEPT) this.decoded.delete(this.decoded.keys().next().value);
+      const audio = await wanted;
+      if (this.recording !== rec) return; // the player has already moved on
+      const src = this.ctx.createBufferSource(), g = this.ctx.createGain(), t = this.ctx.currentTime;
+      src.buffer = audio;
+      src.loop = !!loop;
+      if (Array.isArray(loop)) [src.loopStart, src.loopEnd] = loop;
+      src.onended = () => { if (this.recording === rec) this.recording = null; };
+      g.gain.value = gain;
+      src.connect(g); g.connect(this.master); // it has its own hall, so it skips the game's reverb
+      src.start(t, offset % audio.duration);
+      Object.assign(rec, { source: src, gain: g, began: t - offset });
+    } catch {
+      if (this.recording !== rec) return;
+      this.recording = null;
+      this._playSequence(name); // no file (offline, say): fall back to the built-in tune
+    }
+  }
+
+  _stopRecording() {
+    const rec = this.recording;
+    this.recording = null;
+    if (!rec?.source) return;
+    const t = this.ctx.currentTime;
+    rec.gain.gain.setTargetAtTime(0, t, 0.12);
+    rec.source.stop(t + 0.7);
+  }
+
+  playTheme(name, restart = false) {
+    if (this.currentTheme === name && !restart) return;
     this.stopMusic();
     this.currentTheme = name;
-    this.stepIdx = 0;
     if (!this.ctx) return;
+    if (RECORDED[name]) this._playRecording(name, RECORDED[name].start);
+    else this._playSequence(name);
+  }
 
-    // 9 Authentic Medieval Themes echoing Jim Cuomo's 1986 Defender of the Crown score
+  _playSequence(name) {
+    this.stepIdx = 0;
+
+    // New tunes: the map's own, and stand-ins for the rest if a recording cannot be fetched
     const THEMES = {
       intro: {
         tempo: 225, // ms per 8th note — grand brass fanfare in D Mixolydian
@@ -259,6 +349,7 @@ class SoundEngine {
     };
 
     const th = THEMES[name] || THEMES.map;
+    const loud = name === 'map' ? 1.8 : 1; // plucked notes are thin beside the recordings
     const tick = () => {
       if (!this.ctx || this.currentTheme !== name) return;
       if (this.ctx.state === 'suspended') return;
@@ -267,11 +358,11 @@ class SoundEngine {
       const ln = th.lead[1][i];
       const hn = th.harm[1][i];
       const bn = th.bass[1][i];
-      if (ln) this._playInstrument(ln, dur * 1.15, 0.25, th.lead[0]);
-      if (hn) this._playInstrument(hn, dur * 1.5, 0.16, th.harm[0]);
+      if (ln) this._playInstrument(ln, dur * 1.15, 0.25 * loud, th.lead[0]);
+      if (hn) this._playInstrument(hn, dur * 1.5, 0.16 * loud, th.harm[0]);
       if (bn) {
         if (th.bass[0] === 'snare') this._playInstrument(60, 0.12, 0.14, 'snare');
-        else this._playInstrument(bn, dur * 1.2, 0.22, th.bass[0]);
+        else this._playInstrument(bn, dur * 1.2, 0.22 * loud, th.bass[0]);
       }
       this.stepIdx++;
     };
@@ -281,6 +372,7 @@ class SoundEngine {
 
   stopMusic() {
     this.currentTheme = null;
+    this._stopRecording();
     if (this.seqTimer) {
       clearInterval(this.seqTimer);
       this.seqTimer = null;
