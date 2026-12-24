@@ -788,6 +788,8 @@ function openCampaignOrders() {
             saveGame(state);
             refreshSidebar();
             const targets = getValidConquestTargets(state);
+            sound.preload('siege');
+            sound.preload('battle');
             selectOnMap('conquest', targets, 'Choose a highlighted shire to march to or attack');
           }
         }] : []),
@@ -895,6 +897,7 @@ function handleConquestOutcome(terr, enemyLord, wasSiege, res) {
 function beginRaidSelection() {
   const targets = state.territories.filter(t => t.castle && t.owner !== null && t.owner !== state.heroId).map(t => t.id);
   if (!targets.length) { showToast('No enemy castles remain to raid!'); return; }
+  sound.preload('swords');
   selectOnMap('raid', targets, 'Choose an enemy castle to raid by night');
 }
 
@@ -953,6 +956,7 @@ function handleRaidOutcome(targetLord, terr, hasLady, res) {
 
 // --- TOURNAMENT AT ASHBY-DE-LA-ZOUCHE ---
 function openTournamentSetup(hostId) {
+  sound.preload('tour');
   const p = getPlayer(state);
   if (hostId === null) {
     if (p.gold < UNIT_COSTS.tournament) {

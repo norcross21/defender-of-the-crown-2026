@@ -4,7 +4,10 @@ Reads one of the music modules from the original Amiga disks (dcintro, dctour, .
 note data for the disk's own player, MUD_D.C. Nothing here is transcribed by ear: notes, lengths, volume
 shapes and waveforms all come from the module.
 
-  python tools/render_original_music.py path/to/dcintro out_dir name
+  python tools/render_original_music.py path/to/dcsiege out_dir siege [--once]
+
+A tune repeats unless --once is given. Its file then holds one pass and the first bars of the next, with the
+echo of the first pass still sounding under them, and the program prints the two points to loop between.
 
 Writes name-1986.wav (the sound chip as it was) and name-hd.wav (same score and waveforms, resynthesised
 without 8-bit noise or aliasing, as a small stereo ensemble in a hall). Needs numpy and scipy.
@@ -24,6 +27,8 @@ PERIODS = [135, 143, 151, 160, 170, 180, 190, 202, 214, 226, 240, 254, 269, 285,
            1356, 1440, 1524, 1616, 1712, 1812, 1920, 2032, 2152, 2280, 2416, 2560, 2712, 2880, 3048, 3232, 3424,
            3624, 3840, 4064, 4304, 4560, 4832, 5120, 5424, 5760, 6096, 6464, 6848, 7248, 7680, 8128]
 REST = 0xFE
+LEAD = 3.0   # seconds of the second pass kept in the file; longer than the hall takes to fall silent
+BREATH = 1.6  # pause before a tune that was written to be played once comes round again
 
 
 def load_hunks(path):
@@ -124,6 +129,7 @@ class Score:
                 t += n
                 po += 2
             o += 3
+        self.loops = d[o] == 0xFE  # 0xFE: back to the top, 0xFF: stop
         done = []
         for s, ln, pi, vol, seq in out:
             v = [vol[min(k, len(vol) - 1)] if vol else 0 for k in range(ln)]
@@ -165,7 +171,9 @@ def ensemble(score):
     def harmonics(i):
         if i not in recipe:
             w = score.waveform(i)
-            f = np.fft.rfft(w - w.mean())[1:21] / len(w) * 2
+            f = np.fft.rfft(w - w.mean()) / len(w) * 2
+            f[-1] /= 2 if len(w) % 2 == 0 else 1
+            f = f[1:21]
             recipe[i] = (np.abs(f) * np.exp(-np.arange(len(f)) * 0.045), len(w))
         return recipe[i]
 
@@ -174,7 +182,9 @@ def ensemble(score):
         for s, ln, pi, vol, wav in score.notes(ch)[0]:
             if not any(vol):
                 continue
-            size = harmonics(wav[0])[1]
+            # Some instruments change to a shorter waveform mid-note, which sounds that many times higher. Count every
+            # waveform's harmonics from the pitch of the longest one, so the change is heard and nothing slides.
+            size = max(harmonics(w)[1] for w, v in zip(wav, vol) if v)
             f0 = PAULA / PERIODS[pi] / size
             hold, release = ln * score.tick, 0.16
             n = int((hold + release) * SR)
@@ -182,8 +192,16 @@ def ensemble(score):
             grid = (np.arange(ln) + 0.35) * score.tick
             env = np.interp(t, np.concatenate([[0], grid]), np.concatenate([[vol[0] * 0.55], vol])) / 64
             env *= np.clip(t / 0.014, 0, 1) * np.clip((hold + release - t) / release, 0, 1) ** 1.6
-            amps = np.array([harmonics(w)[0] for w in wav])  # tick x harmonic
-            shaped = [np.interp(t, grid, amps[:, h]) for h in range(amps.shape[1]) if f0 * (h + 1) < 15000]
+            amps = np.zeros((ln, 64))  # tick x harmonic
+            for k, w in enumerate(wav):
+                strengths, length = harmonics(w)
+                if vol[k]:
+                    assert size % length == 0, 'waveform lengths do not share a pitch'
+                    at = (np.arange(len(strengths)) + 1) * (size // length) - 1
+                    amps[k, at[at < 64]] = strengths[at < 64]
+                elif k:
+                    amps[k] = amps[k - 1]
+            shaped = [np.interp(t, grid, amps[:, h]) if f0 * (h + 1) < 15000 and amps[:, h].any() else None for h in range(amps.shape[1])]
             # Three players to a part: tiny differences in tuning and timing are what make it sound played.
             for cents, delay, spread, gain in ((0, 0.0, 0.0, 0.62), (-5.5, 0.009, -0.34, 0.42), (6.0, 0.014, 0.34, 0.42)):
                 rise = np.clip((t - 0.28) / 0.5, 0, 1)
@@ -191,7 +209,8 @@ def ensemble(score):
                 ph = 2 * np.pi * f0 * np.cumsum(bend) / SR
                 v = np.zeros(n)
                 for h, a in enumerate(shaped):
-                    v += a * np.sin((h + 1) * ph + rng.uniform(0, 6.28))
+                    if a is not None:
+                        v += a * np.sin((h + 1) * ph + rng.uniform(0, 6.28))
                 v *= env * gain
                 pan = np.clip(pans[ch] + spread, -1, 1)
                 a = int((s * score.tick + delay) * SR)
@@ -211,8 +230,18 @@ def ensemble(score):
     return sosfilt(butter(2, 32, 'high', fs=SR, output='sos'), dry + wet * 0.42, axis=0)
 
 
-def save(path, x, peak):
-    x = x / np.abs(x).max() * peak
+def comes_round(x, period):
+    """One pass, then the opening again over the last echoes of the first."""
+    n = period + int((LEAD + 0.1) * SR)
+    out = np.zeros((n, 2))
+    out[:min(n, len(x))] = x[:n]
+    out[period:] += x[:n - period]
+    return out
+
+
+def save(path, x, peak, loudness):
+    # Every tune at the same loudness, unless that would clip.
+    x = x * min(peak / np.abs(x).max(), loudness / np.sqrt((x ** 2).mean()))
     with wave.open(path, 'wb') as f:
         f.setnchannels(2)
         f.setsampwidth(2)
@@ -222,9 +251,15 @@ def save(path, x, peak):
 
 if __name__ == '__main__':
     src, out_dir, name = sys.argv[1:4]
+    once = '--once' in sys.argv
     score = Score(src)
     for ch in sorted(score.tracks):
         notes, end = score.notes(ch)
-        print(f'channel {ch}: {len(notes)} notes, {end} ticks, {end * score.tick:.1f}s')
-    save(os.path.join(out_dir, f'{name}-1986.wav'), paula(score), 0.8)
-    save(os.path.join(out_dir, f'{name}-hd.wav'), ensemble(score), 0.89)
+        print(f'{name} channel {ch}: {len(notes)} notes, {end} ticks, {end * score.tick:.1f}s')
+    amiga, hd = paula(score), ensemble(score)
+    if not once:
+        period = int((end * score.tick + (0 if score.loops else BREATH)) * SR)
+        amiga, hd = comes_round(amiga, period), comes_round(hd, period)
+        print(f'{name} loop: [{LEAD}, {LEAD + period / SR:.5f}]')
+    save(os.path.join(out_dir, f'{name}-1986.wav'), amiga, 0.8, 0.115)
+    save(os.path.join(out_dir, f'{name}-hd.wav'), hd, 0.89, 0.115)
