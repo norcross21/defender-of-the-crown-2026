@@ -5,7 +5,7 @@ import {
   createNewGame, getPlayer, getOwnedTerritories, getMonthlyIncome,
   getTotalArmy, getGarrisonForTerritory, getValidConquestTargets,
   checkCampaignEnd, advanceMonth, saveGame, loadGame, clearSave,
-  setGarrisonForTerritory, resolveInvasion, baseGarrison, addArmies, TOURNAMENT_PURSE
+  setGarrisonForTerritory, resolveInvasion, baseGarrison, addArmies, recallStrandedArmy, TOURNAMENT_PURSE
 } from './state.js';
 import { EnglandMap } from './map.js';
 import { JoustGame } from './joust.js';
@@ -87,13 +87,21 @@ btnMenu.onclick = () => {
   renderTitle();
 };
 
+// A dialog over a fight stops the fight, so its keys must not reach it.
+window.addEventListener('keydown', e => { if (paused) e.stopImmediatePropagation(); }, true);
+// A key let go in another window is never reported here: without this the swordsman walks on by himself.
+window.addEventListener('blur', () => { if (actionGame?.keys) actionGame.keys = {}; });
+document.addEventListener('visibilitychange', () => sound.setHidden(document.hidden));
+
 function confirmForfeit() {
   if (paused) return;
   paused = true;
+  const last = actionGame.lastStand;
   showModal({
-    title: 'Leave the fight?',
+    title: last ? 'Give up your stronghold?' : 'Leave the fight?',
     kicker: 'Campaign',
-    bodyHtml: '<p>Leaving now counts as giving up this fight. Your campaign carries on from there.</p>',
+    bodyHtml: last ? '<p>This is your home castle. If you leave it to the enemy, <b>your campaign is over</b>.</p>'
+      : '<p>Leaving now counts as giving up this fight. Your campaign carries on from there.</p>',
     onClose: () => { paused = false; },
     buttons: [
       { label: 'Keep fighting', cls: 'gold' },
@@ -234,6 +242,7 @@ function renderTitle() {
       state = saved; state.artMode = artMode;
       renderStrategy();
       if (state.pendingAction?.type === 'invasion') openInvasion(state.pendingAction);
+      else if (state.pendingAction?.type === 'monthEnd') endPlayerTurn();
     };
   }
   stage.querySelector('#btnGallery').onclick = () => { sound.init(); sound.playClick(); openGallery(); };
@@ -618,7 +627,8 @@ function onTerritoryClicked(terrId) {
         });
         return;
       }
-      const defLord = state.lords[t.owner];
+      const enemyLord = t.owner === null ? null : state.lords[t.owner];
+      const defLord = enemyLord || levyOf(t); // a castle can stand unclaimed after its lord is stripped of it
       const gar = getGarrisonForTerritory(state, terrId);
       startSiege(p, t.name, defLord, p.campaignArmy, gar, t.wallIntegrity, siegeRes => {
         t.wallIntegrity = siegeRes.wallIntegrity;
@@ -632,7 +642,7 @@ function onTerritoryClicked(terrId) {
         const boost = state.robinBattleBoost;
         state.robinBattleBoost = false;
         startBattle(t.name, p, defLord.name, defLord.color, defLord.leadership,
-          p.campaignArmy, siegeRes.garrison, { mode: 'storm', wall: t.wallIntegrity, robinBoost: boost }, bRes => handleConquestOutcome(t, defLord, true, bRes));
+          p.campaignArmy, siegeRes.garrison, { mode: 'storm', wall: t.wallIntegrity, robinBoost: boost }, bRes => handleConquestOutcome(t, enemyLord, true, bRes));
       });
       return;
     }
@@ -644,7 +654,7 @@ function onTerritoryClicked(terrId) {
       // Swift bloodless conquest of unclaimed shire!
       t.owner = state.heroId;
       p.campaignArmy.location = terrId;
-      p.campaignArmy.soldiers = Math.max(1, p.campaignArmy.soldiers - Math.max(1, Math.floor(t.vassals * 0.4)));
+      p.campaignArmy.soldiers = Math.max(Math.min(1, p.campaignArmy.soldiers), p.campaignArmy.soldiers - Math.max(1, Math.floor(t.vassals * 0.4)));
       sound.playHorn([62, 69, 74]);
       logEvent(`Claimed ${t.name} for the Saxon banner! (+${t.income} gold/month)`);
       endPlayerTurn();
@@ -653,16 +663,20 @@ function onTerritoryClicked(terrId) {
 
     const boost = state.robinBattleBoost;
     state.robinBattleBoost = false;
+    const foe = enemyLord || levyOf(t);
     startBattle(
-      t.name, p,
-      enemyLord ? enemyLord.name : `${t.name} Levy`,
-      enemyLord ? enemyLord.color : '#6e5638',
-      enemyLord ? enemyLord.leadership : 4,
+      t.name, p, foe.name, foe.color, foe.leadership,
       p.campaignArmy, gar, { mode: 'field', robinBoost: boost },
       bRes => handleConquestOutcome(t, enemyLord, false, bRes)
     );
   }
 }
+
+// The men who hold a shire no lord has claimed.
+const levyOf = t => ({ name: `${t.name} Levy`, color: '#6e5638', leadership: 4 });
+
+// The month's deed is done. Saved with the game, so going to the title and back does not hand out a second one.
+const spendMonth = () => { state.pendingAction = { type: 'monthEnd' }; };
 
 function showToast(msg) {
   showModal({
@@ -821,6 +835,7 @@ function openCampaignOrders() {
 }
 
 function handleConquestOutcome(terr, enemyLord, wasSiege, res) {
+  spendMonth();
   const p = getPlayer(state);
   p.campaignArmy = { ...res.playerArmy, location: p.campaignArmy.location };
 
@@ -902,6 +917,7 @@ function beginRaidSelection() {
 }
 
 function handleRaidOutcome(targetLord, terr, hasLady, res) {
+  if (!res.fled) spendMonth();
   const p = getPlayer(state);
   if (res.won) {
     state.stats.raidsWon++;
@@ -1029,6 +1045,7 @@ function openTournamentSetup(hostId) {
 }
 
 function handleJoustOutcome(opp, stakes, oppShireId, myShireId, res) {
+  spendMonth();
   const p = getPlayer(state);
   if (res.result === 'disgraced') {
     // Authentic 1986 horse-kill banishment penalty: lose spare non-home lands!
@@ -1036,11 +1053,12 @@ function handleJoustOutcome(opp, stakes, oppShireId, myShireId, res) {
     for (const t of getOwnedTerritories(state, state.heroId)) {
       if (t.homeCastleOf !== state.heroId) { t.owner = null; lost++; }
     }
-    logEvent(`DISGRACED AT ASHBY! Struck ${opp.name}'s charger and lost ${lost} spare shires!`);
+    const recalled = recallStrandedArmy(state);
+    logEvent(`DISGRACED AT ASHBY! Struck ${opp.name}'s charger and lost ${lost} spare ${lost === 1 ? 'shire' : 'shires'}!`);
     showModal({
       title: 'Banished in Disgrace!',
       kicker: 'Chivalry Broken',
-      bodyHtml: `<p>It is a black day for those who bear your name. Having killed a knight’s horse in the lists, you are banished from Ashby and stripped of ${lost} outer shires.</p>`,
+      bodyHtml: `<p>It is a black day for those who bear your name. Having killed a knight’s horse in the lists, you are banished from Ashby and stripped of ${lost} outer ${lost === 1 ? 'shire' : 'shires'}.${recalled ? ' Your campaign army has marched home.' : ''}</p>`,
       buttons: [{ label: 'Return in Shame', cls: 'crimson', onClick: () => endPlayerTurn() }]
     });
     return;
@@ -1077,12 +1095,14 @@ function handleJoustOutcome(opp, stakes, oppShireId, myShireId, res) {
       title: 'Champion of Ashby-de-la-Zouche!',
       kicker: 'Passage of Arms',
       sceneHd: 'joust.jpg', sceneAmiga: 'joust.png',
-      bodyHtml: `<p>${res.message}</p><p>${stakes === 'land' ? `<b>${state.territories[oppShireId].name}</b> now pledges allegiance to your banner!` : 'You claim the Champion’s purse (+${TOURNAMENT_PURSE}g) and your renown grows across England!'}</p>`,
+      bodyHtml: `<p>${res.message}</p><p>${stakes === 'land' ? `<b>${state.territories[oppShireId].name}</b> now pledges allegiance to your banner!` : `You claim the Champion’s purse (+${TOURNAMENT_PURSE}g) and your renown grows across England!`}</p>`,
       buttons: [{ label: 'Return to Map', cls: 'gold', onClick: () => endPlayerTurn() }]
     });
   } else {
+    let recalled = false;
     if (stakes === 'land' && myShireId != null) {
       state.territories[myShireId].owner = opp.id;
+      recalled = recallStrandedArmy(state);
       logEvent(`Defeated at Ashby by ${opp.name}; forfeited ${state.territories[myShireId].name}.`);
     } else {
       logEvent(`Beaten at Ashby by ${opp.name}.`);
@@ -1090,7 +1110,7 @@ function handleJoustOutcome(opp, stakes, oppShireId, myShireId, res) {
     showModal({
       title: 'Defeat in the Lists',
       kicker: 'Ashby-de-la-Zouche',
-      bodyHtml: `<p>${res.message}</p>${stakes === 'land' && myShireId != null ? `<p><b>${state.territories[myShireId].name}</b> passes to ${opp.name}.</p>` : ''}`,
+      bodyHtml: `<p>${res.message}</p>${stakes === 'land' && myShireId != null ? `<p><b>${state.territories[myShireId].name}</b> passes to ${opp.name}.${recalled ? ' Your campaign army has marched home.' : ''}</p>` : ''}`,
       buttons: [{ label: 'Return to Map', cls: 'gold', onClick: () => endPlayerTurn() }]
     });
   }
@@ -1100,16 +1120,19 @@ function handleJoustOutcome(opp, stakes, oppShireId, myShireId, res) {
 function openSherwood() {
   sound.playTheme('robin');
   const rem = state.robinFavors;
+  // A pledge already waiting would be spent twice over.
+  const canRaid = rem > 0 && !state.robinRaidBoost, canBattle = rem > 0 && !state.robinBattleBoost;
   showModal({
     title: 'Robin of Locksley · Sherwood Forest',
     kicker: `Outlaw Ally · ${rem} ${rem === 1 ? 'Favour' : 'Favours'} Remaining`,
     sceneHd: 'sherwood.jpg', sceneAmiga: 'sherwood.png',
-    bodyHtml: rem > 0 ? `
+    bodyHtml: canRaid || canBattle ? `
       <p>“Welcome to the greenwood, old friend. My Merry Men watch every Norman road from York to London. How may Sherwood serve the true Saxon cause?”</p>
       <p style="font-size:13.5px">Choose one favour (you have <b>${rem}</b> left this campaign):</p>
+    ` : rem > 0 ? `<p>“My men are already pledged to your next raid and your next battle. Use them, my lord, and then come back to me.”</p>
     ` : `<p>“My archers are stretched thin across the shires, my lord—I have already given all the aid Sherwood can spare. May your blade stay true!”</p>`,
-    buttons: rem > 0 ? [
-      {
+    buttons: canRaid || canBattle ? [
+      ...(canRaid ? [{
         label: 'Aid My Next Night Raid',
         cls: 'gold',
         onClick: () => {
@@ -1117,8 +1140,8 @@ function openSherwood() {
           logEvent('Robin of Locksley pledged Merry Men to distract the watch on your next night raid!');
           sound.playTheme('map'); refreshSidebar();
         }
-      },
-      {
+      }] : []),
+      ...(canBattle ? [{
         label: 'Send Archers to Next Battle',
         cls: 'gold',
         onClick: () => {
@@ -1126,7 +1149,7 @@ function openSherwood() {
           logEvent('Robin of Locksley’s bowmen will flank the enemy in your next battle!');
           sound.playTheme('map'); refreshSidebar();
         }
-      },
+      }] : []),
       { label: 'Leave the Greenwood', onClick: () => sound.playTheme('map') }
     ] : [{ label: 'Return to Map', cls: 'gold', onClick: () => sound.playTheme('map') }]
   });
@@ -1191,8 +1214,11 @@ function openInvasion(attack) {
     buttons: [{
       label: 'Defend the Shire →',
       cls: 'crimson',
-      onClick: () => startBattle(terr.name, p, atk.name, atk.color, atk.leadership, defenders, attack.army,
-        { mode: terr.castle ? 'defend' : 'field', wall: terr.castle ? terr.wallIntegrity : 0 }, res => {
+      onClick: () => {
+        const robinBoost = state.robinBattleBoost;
+        state.robinBattleBoost = false;
+        startBattle(terr.name, p, atk.name, atk.color, atk.leadership, defenders, attack.army,
+          { mode: terr.castle ? 'defend' : 'field', wall: terr.castle ? terr.wallIntegrity : 0, robinBoost, lastStand: terr.homeCastleOf === state.heroId }, res => {
           const { lost } = resolveInvasion(state, attack, res);
           logEvent(lost ? `${atk.name} seized ${terr.name} from your realm!` : `Drove ${atk.name} back from ${terr.name}!`);
           const end = checkCampaignEnd(state);
@@ -1204,7 +1230,8 @@ function openInvasion(attack) {
             bodyHtml: `<p>${lost ? `${atk.name} now holds ${terr.name}. Your survivors have fallen back to ${state.territories[p.homeTerritory].name}.` : `${atk.name} is beaten back. Your survivors: <b>${fmtArmy(res.playerArmy)}</b>.`}</p>`,
             buttons: [{ label: 'Return to Map', cls: 'gold' }]
           });
-        })
+        });
+      }
     }]
   });
 }
@@ -1337,13 +1364,13 @@ function startSiege(playerLord, castleName, defLord, playerArmy, garrison, wallI
   btn('#sgDown').onclick = () => { actionGame?.tilt(-3); sound.playClick(); };
   btn('#sgUp').onclick = () => { actionGame?.tilt(3); sound.playClick(); };
   const fireBtn = btn('#sgLaunch');
-  fireBtn.onpointerdown = e => { e.preventDefault(); fireBtn.setPointerCapture?.(e.pointerId); sound.init(); actionGame?.beginCharge(); };
+  fireBtn.onpointerdown = e => { e.preventDefault(); sound.init(); actionGame?.beginCharge(); fireBtn.setPointerCapture(e.pointerId); };
   fireBtn.onpointerup = fireBtn.onpointercancel = () => actionGame?.releaseShot();
   stage.querySelector('#sgStorm').onclick = () => { sound.init(); actionGame?.stormNow(); };
   stage.querySelector('#sgRetreat').onclick = () => { sound.init(); actionGame?.retreatSiege(); };
 }
 
-function startBattle(territoryName, playerLord, enemyName, enemyColor, enemyLeadership, playerArmy, enemyArmy, { mode = 'field', wall = 0, robinBoost = false }, onComplete) {
+function startBattle(territoryName, playerLord, enemyName, enemyColor, enemyLeadership, playerArmy, enemyArmy, { mode = 'field', wall = 0, robinBoost = false, lastStand = false }, onComplete) {
   stopAction();
   sound.playTheme('battle');
   const cv = mountActionStage(`
@@ -1357,10 +1384,14 @@ function startBattle(territoryName, playerLord, enemyName, enemyColor, enemyLead
     playerArmy, enemyArmy, mode, wall, robinBoost, artMode,
     onComplete: res => { stopAction(); onComplete(res); }
   });
+  actionGame.lastStand = lastStand; // losing your home castle ends the campaign
   stage.querySelector('#btFerocious').onclick = () => actionGame?.setTactic('ferocious');
   stage.querySelector('#btStand').onclick = () => actionGame?.setTactic('stand');
   stage.querySelector('#btFlank').onclick = () => actionGame?.setTactic('outflank');
-  stage.querySelector('#btRetreat').onclick = () => actionGame?.setTactic('retreat');
+  stage.querySelector('#btRetreat').onclick = () => {
+    if (lastStand && actionGame && !actionGame.finished) confirmForfeit();
+    else actionGame?.setTactic('retreat');
+  };
 }
 
 // ==========================================

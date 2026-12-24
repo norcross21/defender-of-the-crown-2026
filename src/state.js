@@ -41,10 +41,15 @@ export const CAPTIVE_LADIES = [
 
 const SAVE_KEY = 'dotc_2026_save_v1';
 
+// The disk lists Nottingham as a neighbour of Glamorgan, but not the other way round, and they are half of England
+// apart. A border counts only when both sides agree on it.
+const bordersOf = t => t.neighbors.filter(n => AMIGA.territories[n].neighbors.includes(t.id));
+
 export function createNewGame(heroId = 0, difficulty = 1) {
   // Exact 18 territories from 1986 Amiga Defender HUNK_DATA
   const territories = AMIGA.territories.map(t => ({
     ...t,
+    neighbors: bordersOf(t),
     owner: null, // lord id or null (unclaimed)
     castle: false,
     homeCastleOf: null,
@@ -188,6 +193,16 @@ export function setGarrisonForTerritory(state, terrId, army) {
   } else {
     t.garrison = left;
   }
+}
+
+// The campaign army cannot stay in a shire that has stopped being yours (wagered away, or stripped in disgrace).
+export function recallStrandedArmy(state) {
+  const p = getPlayer(state);
+  if (state.territories[p.campaignArmy.location].owner === state.heroId) return false;
+  const stranded = getTotalArmy(p.campaignArmy) > 0;
+  p.homeArmy = addArmies(p.homeArmy, p.campaignArmy);
+  p.campaignArmy = emptyArmy(p.homeTerritory);
+  return stranded;
 }
 
 // Settle a Norman invasion of one of the player's shires.
@@ -401,6 +416,8 @@ function migrateSave(state) {
     }
     state.version = 2;
   }
+  for (const t of state.territories) t.neighbors = bordersOf(AMIGA.territories[t.id]);
+  recallStrandedArmy(state);
   return state;
 }
 

@@ -38,7 +38,7 @@ class SoundEngine {
 
   init() {
     if (this.ctx) {
-      if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+      if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {}); // iPhones say 'interrupted' after a call
       return;
     }
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -96,6 +96,11 @@ class SoundEngine {
     } catch {
       return null;
     }
+  }
+
+  // Quiet while the game is out of sight, in another tab or behind another app.
+  setHidden(hidden) {
+    if (this.ctx) (hidden ? this.ctx.suspend() : this.ctx.resume()).catch(() => {});
   }
 
   setMuted(m) {
