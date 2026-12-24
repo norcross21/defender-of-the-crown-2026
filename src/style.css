@@ -292,12 +292,12 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 }
 .modal-card {
   position: relative; z-index: 2;
-  width: min(620px, 95vw); max-height: 88vh; overflow-y: auto;
+  width: min(620px, 95vw); max-height: 90vh; overflow-y: auto;
   background: linear-gradient(150deg, #f5e4be, #e1c48f);
   color: var(--ink);
   border: 2px solid #754e24;
   outline: 4px double rgba(125, 83, 38, 0.45); outline-offset: -9px;
-  padding: 24px 26px; border-radius: 4px;
+  padding: 18px 24px; border-radius: 4px;
   box-shadow: 0 24px 70px rgba(0, 0, 0, 0.82);
   animation: fadeIn 0.25s ease both;
 }
@@ -306,23 +306,23 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   color: #f6e9cc; border-color: var(--gold);
   outline-color: rgba(230, 186, 92, 0.35);
 }
-.modal-card h2 { margin: 4px 0 10px; padding-right: 36px; font-size: clamp(22px, 3.2vw, 32px); font-style: italic; }
+.modal-card h2 { margin: 2px 0 6px; padding-right: 36px; font-size: clamp(20px, 2.8vw, 28px); font-style: italic; }
 .modal-card small {
   display: block; padding-right: 36px;
   font-family: system-ui, sans-serif; font-size: 10.5px; font-weight: 800;
   text-transform: uppercase; letter-spacing: 0.11em; color: #873b1d;
 }
 .modal-card.dark small { color: var(--gold); }
-.modal-card p { font-size: 16px; line-height: 1.5; margin: 10px 0; }
+.modal-card p { font-size: 14.5px; line-height: 1.45; margin: 7px 0; }
 .scene-frame {
-  width: 100%; aspect-ratio: 16 / 9; object-fit: cover;
+  width: 100%; aspect-ratio: 16 / 9; max-height: 210px; object-fit: cover;
   border: 3px solid #754e24; border-radius: 3px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
-  margin: 10px 0 12px; display: block;
+  margin: 8px 0 10px; display: block;
 }
 .shop-row {
   display: flex; align-items: center; justify-content: space-between;
-  gap: 10px; padding: 9px 10px; margin: 6px 0;
+  gap: 10px; padding: 7px 10px; margin: 4px 0;
   background: rgba(255, 248, 228, 0.66);
   border: 1px solid rgba(112, 74, 34, 0.35);
   border-radius: 3px;

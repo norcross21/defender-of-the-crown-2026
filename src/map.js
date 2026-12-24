@@ -32,6 +32,8 @@ export class EnglandMap {
 
     // Pre-bake lush parchment & topographic texture once
     this.parchment = this._makeParchment(960, 760);
+    this.castleSprite = new Image();
+    this.castleSprite.src = '/art/hd/sprites/map_castle.png';
 
     this._bindInput();
   }
@@ -336,42 +338,35 @@ export class EnglandMap {
   _drawCastle(g, x, y, color, isHome, isCapital, hasLady, t) {
     g.save();
     g.translate(x, y);
-    const s = isHome ? 1.05 : 0.85;
+    const s = isHome ? 1.08 : 0.88;
     g.scale(s, s);
-    g.fillStyle = 'rgba(15, 10, 5, 0.45)';
-    g.beginPath(); g.ellipse(2, 6, 13, 5, 0, 0, Math.PI * 2); g.fill();
-    g.fillStyle = '#cbc4b6';
-    g.strokeStyle = '#2b2016';
-    g.lineWidth = 1.4;
-    g.fillRect(-10, -10, 6, 15); g.strokeRect(-10, -10, 6, 15);
-    g.fillRect(4, -10, 6, 15); g.strokeRect(4, -10, 6, 15);
-    g.fillStyle = isHome ? '#dfd7c8' : '#c0b8a8';
-    g.fillRect(-5, -14, 10, 19); g.strokeRect(-5, -14, 10, 19);
-    for (const cx of [-10, -7, -5, -1, 3, 4, 7]) {
-      g.fillStyle = '#e7e0d2';
-      g.fillRect(cx, cx >= -5 && cx <= 3 ? -17 : -13, 2.5, 3);
+    g.fillStyle = 'rgba(15, 10, 5, 0.44)';
+    g.beginPath(); g.ellipse(2, 7, 15, 5.5, 0, 0, Math.PI * 2); g.fill();
+    // Draw illustrated painterly sandstone Norman keep sprite instead of flat rectangles!
+    if (this.castleSprite.complete && this.castleSprite.naturalWidth) {
+      g.drawImage(this.castleSprite, -17, -25, 34, 34);
+    } else {
+      g.fillStyle = '#cbc4b6'; g.fillRect(-10, -14, 20, 19);
     }
-    g.fillStyle = '#3a2214';
-    g.beginPath(); g.arc(0, 2, 3.2, Math.PI, 0); g.lineTo(3.2, 5); g.lineTo(-3.2, 5); g.closePath(); g.fill();
     const wave = Math.sin(t * 5.2 + x * 0.1) * 2.4;
-    g.strokeStyle = '#3d2817'; g.lineWidth = 1.5;
-    g.beginPath(); g.moveTo(0, -17); g.lineTo(0, -29); g.stroke();
+    g.strokeStyle = '#3d2817'; g.lineWidth = 1.6;
+    g.beginPath(); g.moveTo(0, -21); g.lineTo(0, -34); g.stroke();
     g.fillStyle = color;
     g.beginPath();
-    g.moveTo(0, -29);
-    g.quadraticCurveTo(6, -29 + wave, 12, -26 + wave * 0.6);
-    g.lineTo(0, -22);
+    g.moveTo(0, -34);
+    g.quadraticCurveTo(7, -34 + wave, 14, -30 + wave * 0.6);
+    g.lineTo(0, -26);
     g.closePath();
     g.fill();
-    g.strokeStyle = '#f5d47a'; g.lineWidth = 0.8; g.stroke();
+    g.strokeStyle = '#f5d47a'; g.lineWidth = 0.9; g.stroke();
 
     if (isCapital) {
-      g.strokeStyle = 'rgba(249, 212, 102, 0.85)';
+      g.strokeStyle = 'rgba(249, 212, 102, 0.88)';
       g.lineWidth = 1.6;
-      g.beginPath(); g.arc(0, -4, 15 + Math.sin(t * 3.5) * 1.4, 0, Math.PI * 2); g.stroke();
+      g.beginPath(); g.arc(0, -6, 17 + Math.sin(t * 3.5) * 1.4, 0, Math.PI * 2); g.stroke();
     }
     if (hasLady) {
-      const py = -35 + Math.sin(t * 4.5) * 2.2;
+      const py = -40 + Math.sin(t * 4.5) * 2.2;
       g.fillStyle = '#e84374';
       g.strokeStyle = '#fff3d6';
       g.lineWidth = 1.2;
@@ -517,8 +512,8 @@ export class EnglandMap {
       g.restore();
     }
 
-    // Hover/selected shire tooltip card
-    const inspectId = this.hovered >= 0 ? this.hovered : state.selectedTerritory;
+    // Hover/selected shire tooltip card (hide persistent card on small mobile screens unless actively tapped)
+    const inspectId = this.hovered >= 0 ? this.hovered : (window.innerWidth > 680 ? state.selectedTerritory : -1);
     if (inspectId >= 0 && inspectId < 18) {
       const t = state.territories[inspectId];
       const owner = t.owner !== null ? state.lords[t.owner] : null;

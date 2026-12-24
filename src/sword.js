@@ -1,7 +1,10 @@
 import { sound } from './audio.js';
 
 // Midnight Castle Raid & Real-Time Swordfight Engine (60 FPS)
-// Features animated articulated knights, telegraphed strikes, timed steel parry + riposte stun, Amiga Clang.Dat PCM, and flickering torchlight!
+// Zero vector puppets, zero muddy low-res blobs, zero detached weapons!
+// Composites museum-grade 2026 oil-painted Saxon Hero & Norman Castle Guard / Captain
+// wielding gleaming forged broadswords with dynamic fencing lunges, sweeping steel slash arcs,
+// Rembrandt torchlight + silver moonlight shading, molten parry sparks, and Amiga Clang.Dat PCM!
 export class SwordGame {
   constructor(canvas, opts) {
     this.canvas = canvas;
@@ -17,6 +20,16 @@ export class SwordGame {
     this.bgHd = new Image(); this.bgHd.src = '/art/hd/courtyard.jpg';
     this.bgAmiga = new Image(); this.bgAmiga.src = '/art/amiga/sword2.png';
 
+    // Museum-grade 2026 oil-painted duelist figures + gleaming forged medieval broadsword!
+    this.heroBody = new Image(); this.heroBody.src = '/art/hd/sprites/sword_hero_body.png';
+    this.guardBody = new Image(); this.guardBody.src = '/art/hd/sprites/sword_guard_body.png';
+    this.captainBody = new Image(); this.captainBody.src = '/art/hd/sprites/sword_captain_body.png';
+    this.bladeImg = new Image(); this.bladeImg.src = '/art/hd/sprites/sword_blade.png';
+
+    // Authentic 1986 Amiga Jim Sachs sprite sheets for 1986 Amiga mode!
+    this.heroAmiga = new Image(); this.heroAmiga.src = '/art/amiga/sprites/sword_hero_amiga.png';
+    this.guardAmiga = new Image(); this.guardAmiga.src = '/art/amiga/sprites/sword_guard_amiga.png';
+
     this.t = 0;
     this.shake = 0;
     this.hitStop = 0;
@@ -26,14 +39,19 @@ export class SwordGame {
     this.finishTimer = 0;
     this.outcome = null;
     this.sparks = [];
+    this.embers = Array.from({ length: 18 }, () => ({
+      x: 0.30 + Math.random() * 0.14, y: 0.34 + Math.random() * 0.25,
+      vy: 0.03 + Math.random() * 0.05, ph: Math.random() * 6.28
+    }));
     this.banner = this.robinHelp
       ? 'ROBIN’S MEN DISTRACT THE OUTER WATCH! CUT THROUGH TO THE SANCTUM!'
       : 'IN THE DEAD OF NIGHT YOU SCALE THE WALLS! DEFEAT THE GUARDS!';
 
     const pSkill = this.playerLord.swordplay;
     this.player = {
-      x: 0.27, hp: 100 + pSkill * 4, maxHp: 100 + pSkill * 4,
-      state: 'idle', timer: 0, cd: 0, hitDone: false, hurt: 0
+      x: 0.31, hp: 100 + pSkill * 4, maxHp: 100 + pSkill * 4,
+      state: 'idle', timer: 0, cd: 0, hitDone: false, hurt: 0, walking: 0,
+      bladeAng: -0.42
     };
     this._spawnGuard();
 
@@ -67,14 +85,15 @@ export class SwordGame {
     const isCaptain = this.guardNum === this.guardsTotal;
     const baseHp = isCaptain ? 78 + this.targetLord.swordplay * 4 : 52 + this.targetLord.swordplay * 3;
     this.enemy = {
-      x: 0.78, hp: baseHp, maxHp: baseHp,
+      x: 0.74, hp: baseHp, maxHp: baseHp,
       isCaptain,
       name: isCaptain ? `${this.targetLord.short}'s Captain` : `Norman Guard #${this.guardNum}`,
-      state: 'idle', timer: 0, aiTimer: 0.75, hitDone: false, hurt: 0, stunned: 0
+      state: 'idle', timer: 0, aiTimer: 0.72, hitDone: false, hurt: 0, stunned: 0, walking: 0, deadTimer: 0,
+      bladeAng: -0.42
     };
     if (this.guardNum > 1) {
       this.banner = isCaptain
-        ? 'THE CASTLE CAPTAIN BARS THE INNER SANCTUM DOOR! WATCH HIS TELEGRAPH!'
+        ? 'THE CASTLE CAPTAIN BARS THE INNER SANCTUM DOOR! WATCH HIS RAISED BLADE!'
         : `ANOTHER GUARD RUSHES INTO THE COURTYARD! (${this.guardNum}/${this.guardsTotal})`;
       sound.playSwordClang(false);
     }
@@ -105,11 +124,11 @@ export class SwordGame {
     sound.playHorn([57, 52, 48]);
   }
 
-  _spawnSparks(x, y, col = '#ffdf78', n = 18) {
+  _spawnSparks(x, y, col = '#ffdf78', n = 22) {
     for (let i = 0; i < n; i++) {
       const a = Math.random() * Math.PI * 2;
-      const sp = 90 + Math.random() * 290;
-      this.sparks.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 90, col, life: 0.32 + Math.random() * 0.25 });
+      const sp = 95 + Math.random() * 320;
+      this.sparks.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 110, col, life: 0.32 + Math.random() * 0.28 });
     }
   }
 
@@ -120,6 +139,10 @@ export class SwordGame {
       s.x += s.vx * dt; s.y += s.vy * dt; s.vy += 640 * dt; s.life -= dt;
     }
     this.sparks = this.sparks.filter(s => s.life > 0);
+    for (const em of this.embers) {
+      em.y -= em.vy * dt;
+      if (em.y < 0.12) { em.y = 0.47; em.x = 0.32 + Math.random() * 0.08; }
+    }
 
     if (this.hitStop > 0) { this.hitStop -= dt; return; }
 
@@ -139,38 +162,69 @@ export class SwordGame {
     e.hurt = Math.max(0, e.hurt - dt);
     e.stunned = Math.max(0, e.stunned - dt);
 
-    // Movement (Keyboard or external mobile hold buttons)
-    const moveDir = (this.keys.ArrowRight || this.keys.KeyD ? 1 : 0) - (this.keys.ArrowLeft || this.keys.KeyA ? 1 : 0);
-    if (p.state === 'idle' && moveDir) {
-      p.x = Math.max(0.14, Math.min(e.x - 0.14, p.x + moveDir * 0.34 * dt));
+    // Smoothly interpolate forged broadsword stance angles so every swing feels fluid and grounded!
+    const targetAng = f => {
+      if (f.state === 'strike') return 0.16;
+      if (f.state === 'windup') return -1.55;
+      if (f.state === 'parry') return -1.12;
+      if (f.state === 'stunned' || f.hurt > 0.1) return 0.72;
+      return -0.38 + Math.sin(this.t * 3.8) * 0.05;
+    };
+    p.bladeAng += (targetAng(p) - p.bladeAng) * Math.min(1, dt * 18);
+    e.bladeAng += (targetAng(e) - e.bladeAng) * Math.min(1, dt * 18);
+
+    if (e.deadTimer > 0) {
+      e.deadTimer -= dt;
+      if (e.deadTimer <= 0) {
+        if (this.guardNum < this.guardsTotal) {
+          this.guardNum++;
+          p.hp = Math.min(p.maxHp, p.hp + 14);
+          this._spawnGuard();
+        } else {
+          this.finished = true;
+          this.finishTimer = 1.6;
+          this.banner = this.hasCaptiveLady
+            ? 'THE SANCTUM DOOR BURSTS OPEN! YOU FREE THE CAPTIVE SAXON LADY!'
+            : 'YOU MAKE IT TO THE CASTLE’S INNER SANCTUM AND SEIZE THE TREASURY!';
+          this.outcome = { won: true, fled: false, captured: false };
+          sound.playHorn([60, 64, 67, 72]);
+        }
+      }
+      return;
     }
 
-    // Player action timer
+    const moveDir = (this.keys.ArrowRight || this.keys.KeyD ? 1 : 0) - (this.keys.ArrowLeft || this.keys.KeyA ? 1 : 0);
+    if (p.state === 'idle' && moveDir) {
+      p.x = Math.max(0.15, Math.min(e.x - 0.16, p.x + moveDir * 0.34 * dt));
+      p.walking += dt * 9;
+    } else {
+      p.walking = 0;
+    }
+
     if (p.timer > 0) {
       p.timer -= dt;
-      // Strike active hit window
       if (p.state === 'strike' && !p.hitDone && p.timer < 0.22 && p.timer > 0.08) {
         const dist = e.x - p.x;
-        if (dist < 0.25) {
+        if (dist < 0.28) {
           p.hitDone = true;
           const midX = ((p.x + e.x) * 0.5) * W, midY = H * 0.67;
           if (e.state === 'parry' && e.stunned <= 0) {
             sound.playSwordClang(true);
-            this._spawnSparks(midX, midY, '#ffe896', 18);
+            this._spawnSparks(midX, midY, '#ffe896', 22);
             this.shake = 0.45;
-            p.x = Math.max(0.14, p.x - 0.05);
+            p.x = Math.max(0.15, p.x - 0.05);
             this.banner = 'GUARD PARRIED YOUR BLOW! PARRY HIS COUNTER TO STAGGER HIM!';
           } else {
             const crit = e.stunned > 0 ? 1.65 : 1.0;
             const dmg = Math.round((15 + this.playerLord.swordplay * 2.1) * crit);
             e.hp = Math.max(0, e.hp - dmg);
-            e.hurt = 0.28;
-            e.x = Math.min(0.86, e.x + 0.045);
-            this.hitStop = 0.055;
-            this.shake = crit > 1 ? 0.8 : 0.48;
+            e.hurt = 0.32;
+            e.x = Math.min(0.85, e.x + 0.045);
+            this.hitStop = 0.06;
+            this.shake = crit > 1 ? 0.82 : 0.48;
             sound.playSwordClang(false);
             sound.playHitFlesh();
-            this._spawnSparks(e.x * W - 12, H * 0.65, crit > 1 ? '#ffd859' : '#ff7b54', crit > 1 ? 26 : 16);
+            this._spawnSparks(e.x * W - 26, H * 0.65, crit > 1 ? '#ffd859' : '#ff9454', crit > 1 ? 28 : 18);
             if (crit > 1) this.banner = `RIPOSTE STRIKE! −${dmg} HP!`;
           }
         }
@@ -178,27 +232,18 @@ export class SwordGame {
       if (p.timer <= 0) p.state = 'idle';
     }
 
-    // Check enemy defeated!
     if (e.hp <= 0) {
-      if (this.guardNum < this.guardsTotal) {
-        this.guardNum++;
-        // Small breather heal between guards
-        p.hp = Math.min(p.maxHp, p.hp + 14);
-        this._spawnGuard();
-      } else {
-        this.finished = true;
-        this.finishTimer = 2.0;
-        this.banner = this.hasCaptiveLady
-          ? 'THE SANCTUM DOOR BURSTS OPEN! YOU FREE THE CAPTIVE SAXON LADY!'
-          : 'YOU MAKE IT TO THE CASTLE’S INNER SANCTUM AND SEIZE THE TREASURY!';
-        this.outcome = { won: true, fled: false, captured: false };
-        sound.playHorn([60, 64, 67, 72]);
-      }
+      e.state = 'dead';
+      e.deadTimer = 0.85;
+      sound.playHitFlesh();
+      this.banner = this.guardNum < this.guardsTotal
+        ? `${e.name.toUpperCase()} FALLS! STEEL YOURSELF FOR THE NEXT WATCHMAN!`
+        : 'THE FINAL GUARD COLLAPSES BEFORE THE SANCTUM DOORS!';
       return;
     }
 
-    // Enemy Guard AI (with clear windup telegraph so player can Parry!)
     const dist = e.x - p.x;
+    e.walking = 0;
     if (e.stunned > 0) {
       e.state = 'stunned';
     } else if (e.timer > 0) {
@@ -210,14 +255,13 @@ export class SwordGame {
         sound.playSwordSwing();
       } else if (e.state === 'strike' && !e.hitDone && e.timer < 0.19) {
         e.hitDone = true;
-        if (dist < 0.26) {
+        if (dist < 0.28) {
           const midX = ((p.x + e.x) * 0.5) * W, midY = H * 0.67;
           if (p.state === 'parry') {
-            // PERFECT STEEL PARRY -> STUN ENEMY FOR RIPOSTE!
             sound.playSwordClang(true);
-            this._spawnSparks(midX, midY, '#fff09c', 28);
-            this.hitStop = 0.08;
-            this.shake = 0.55;
+            this._spawnSparks(midX, midY, '#fff09c', 32);
+            this.hitStop = 0.085;
+            this.shake = 0.58;
             e.stunned = 1.25;
             e.state = 'stunned';
             e.timer = 0;
@@ -225,14 +269,15 @@ export class SwordGame {
           } else {
             const dmg = Math.round(11 + this.targetLord.swordplay * 1.15 + (e.isCaptain ? 4 : 0));
             p.hp = Math.max(0, p.hp - dmg);
-            p.hurt = 0.32;
-            p.x = Math.max(0.14, p.x - 0.04);
+            p.hurt = 0.34;
+            p.x = Math.max(0.15, p.x - 0.04);
             this.shake = 0.72;
             sound.playHitFlesh();
-            this._spawnSparks(p.x * W + 12, H * 0.66, '#ff4d3b', 16);
+            this._spawnSparks(p.x * W + 26, H * 0.66, '#ff684b', 18);
             if (p.hp <= 0) {
+              p.state = 'dead';
               this.finished = true;
-              this.finishTimer = 2.2;
+              this.finishTimer = 2.1;
               this.banner = 'YOU FIGHT TO THE BEST OF YOUR ABILITY, BUT YOU ARE CAPTURED!';
               this.outcome = { won: false, fled: false, captured: true };
               sound.playHorn([57, 53, 50]);
@@ -243,168 +288,144 @@ export class SwordGame {
         e.state = 'idle';
       }
     } else {
-      // Idle AI: close distance, occasionally guard or wind up an attack
       e.aiTimer -= dt;
-      if (dist > 0.22) {
-        e.x = Math.max(p.x + 0.16, e.x - (e.isCaptain ? 0.24 : 0.19) * dt);
+      if (dist > 0.24) {
+        e.x = Math.max(p.x + 0.18, e.x - (e.isCaptain ? 0.24 : 0.19) * dt);
+        e.walking = this.t * 8.5;
       } else if (e.aiTimer <= 0) {
         if (Math.random() < 0.24) {
           e.state = 'parry';
           e.timer = 0.62;
           e.aiTimer = 0.55;
         } else {
-          // Clear 0.48s raised-blade windup telegraph!
           e.state = 'windup';
-          e.timer = e.isCaptain ? 0.42 : 0.52;
+          e.timer = e.isCaptain ? 0.44 : 0.54;
           e.aiTimer = 0.85 + Math.random() * 0.45;
         }
       }
     }
   }
 
-  _drawFighter(g, f, x, y, facing, color, trim, isEnemy) {
+  // Render museum-grade 2026 oil-painted warrior + firmly gripped gleaming forged steel broadsword!
+  _drawOilWarrior(g, bodyImg, f, cx, floorY, drawH, isEnemy) {
+    if (!bodyImg.complete || !bodyImg.naturalWidth) return;
+    const dir = isEnemy ? -1 : 1;
+    const drawW = drawH * (bodyImg.naturalWidth / bodyImg.naturalHeight);
+    const dead = f.state === 'dead' || f.hp <= 0;
+
+    // Grounded cobblestone contact shadow beneath boots
     g.save();
-    g.translate(x, y);
-    g.scale(facing, 1);
+    const shW = dead ? drawH * 0.45 : drawW * 0.58;
+    const sh = g.createRadialGradient(cx, floorY - 4, 6, cx, floorY - 4, shW);
+    sh.addColorStop(0, 'rgba(4, 3, 6, 0.78)');
+    sh.addColorStop(0.62, 'rgba(5, 4, 8, 0.38)');
+    sh.addColorStop(1, 'rgba(5, 4, 8, 0)');
+    g.fillStyle = sh;
+    g.beginPath(); g.ellipse(cx, floorY - 4, shW, 16, 0, 0, Math.PI * 2); g.fill();
 
-    const bob = f.state === 'stunned' ? Math.sin(this.t * 28) * 3 : Math.sin(this.t * 4.5 + (isEnemy ? 2 : 0)) * 2;
-    const lunge = f.state === 'strike' ? 32 : f.state === 'windup' ? -12 : f.state === 'parry' ? -6 : 0;
-    const lean = f.state === 'strike' ? 0.14 : f.state === 'windup' ? -0.1 : f.state === 'stunned' ? -0.18 : 0.03;
-    g.translate(lunge, bob);
+    // Dynamic fencing posture: lunge forward on strike, brace back on windup/recoil, stride bob when advancing!
+    const lunge = f.state === 'strike' ? dir * 32 : f.state === 'windup' ? -dir * 14 : f.hurt > 0 ? -dir * 18 : 0;
+    const walkBob = f.walking > 0 ? Math.abs(Math.sin(f.walking)) * 6 : Math.sin(this.t * 3.8 + (isEnemy ? 2.2 : 0)) * 2.0;
+    const lean = dead
+      ? -dir * 1.42
+      : f.state === 'strike' ? dir * 0.14
+      : f.state === 'windup' ? -dir * 0.09
+      : (f.state === 'stunned' || f.hurt > 0) ? -dir * 0.16
+      : f.walking > 0 ? Math.sin(f.walking) * 0.05 : 0;
 
-    // Rich grounded contact shadow with warm torch falloff
-    const sh = g.createRadialGradient(0, 88, 6, 0, 88, 56);
-    sh.addColorStop(0, 'rgba(5, 3, 2, 0.72)'); sh.addColorStop(1, 'rgba(5, 3, 2, 0)');
-    g.fillStyle = sh; g.beginPath(); g.ellipse(0, 88, 56, 14, 0, 0, Math.PI * 2); g.fill();
-
-    // Articulated fighting stance legs (back leg braced, front knee bent)
-    g.strokeStyle = '#18110c'; g.lineWidth = 2;
-    // Back leg
-    g.fillStyle = '#332419';
-    g.beginPath(); g.moveTo(-18, 12); g.lineTo(-32, 48); g.lineTo(-22, 84); g.lineTo(-8, 84); g.lineTo(-14, 48); g.lineTo(-4, 14); g.closePath(); g.fill(); g.stroke();
-    // Front leg with steel shin greave & leather riding boot
-    g.fillStyle = '#4e565e';
-    g.beginPath(); g.moveTo(4, 12); g.lineTo(24, 44); g.lineTo(14, 48); g.lineTo(-4, 16); g.closePath(); g.fill(); g.stroke();
-    g.fillStyle = '#291c12';
-    g.beginPath(); g.moveTo(24, 44); g.lineTo(30, 84); g.lineTo(12, 84); g.lineTo(14, 48); g.closePath(); g.fill(); g.stroke();
-
-    g.save();
+    g.translate(cx + lunge, floorY - walkBob);
     g.rotate(lean);
 
-    // Billowing heavy wool cloak with rim-lit folds
-    const cw = Math.sin(this.t * 5.2 + (isEnemy ? 1.5 : 0)) * 7;
-    const cg = g.createLinearGradient(-46, -45, -8, 55);
-    cg.addColorStop(0, isEnemy ? '#3d1519' : '#1b2d4a');
-    cg.addColorStop(1, '#120b09');
-    g.fillStyle = cg;
-    g.beginPath();
-    g.moveTo(-18, -50);
-    g.quadraticCurveTo(-48 + cw * 0.4, -4, -56 + cw, 56);
-    g.lineTo(-16 + cw * 0.3, 52);
-    g.closePath();
-    g.fill();
+    // Draw the museum-grade oil-painted Saxon Hero / Norman Guard body!
+    g.imageSmoothingEnabled = true;
+    g.drawImage(bodyImg, -drawW * 0.5, -drawH, drawW, drawH);
 
-    // Painterly draped surcoat over riveted hauberk torso
-    const tg = g.createLinearGradient(-22, -52, 24, 24);
-    tg.addColorStop(0, f.hurt > 0 ? '#ff6a55' : color);
-    tg.addColorStop(0.62, f.hurt > 0 ? '#c43222' : color);
-    tg.addColorStop(1, '#1c120d');
-    g.fillStyle = tg;
-    g.strokeStyle = '#1b120b';
-    g.lineWidth = 2;
-    g.beginPath();
-    g.moveTo(-22, -52); g.lineTo(20, -50); g.lineTo(24, 20); g.lineTo(14, 34); g.lineTo(-22, 30); g.closePath();
-    g.fill(); g.stroke();
-    // Gold heraldic border trim & warm torch rim highlight on chest
-    g.strokeStyle = trim; g.lineWidth = 2;
-    g.beginPath(); g.moveTo(-16, -48); g.lineTo(-16, 26); g.moveTo(16, -48); g.lineTo(16, 24); g.stroke();
-    // Steel shoulder pauldron with specular sheen
-    const pg = g.createRadialGradient(8, -48, 2, 6, -44, 18);
-    pg.addColorStop(0, '#eef5fc'); pg.addColorStop(0.45, '#7e8994'); pg.addColorStop(1, '#262b30');
-    g.fillStyle = pg; g.beginPath(); g.ellipse(6, -44, 17, 12, 0.25, 0, Math.PI * 2); g.fill();
-    // Leather sword belt & brass buckle
-    g.fillStyle = '#382110'; g.fillRect(-23, 2, 47, 9);
-    g.fillStyle = '#e5bd5c'; g.fillRect(2, 1, 10, 11);
-
-    // Off-hand buckler / kite shield edge for natural medieval duelist silhouette
-    g.fillStyle = '#3a2212'; g.strokeStyle = trim; g.lineWidth = 2;
-    g.beginPath(); g.ellipse(-18, -14, 11, 24, -0.18, 0, Math.PI * 2); g.fill(); g.stroke();
-
-    // Sculpted Head & Helmet with chiaroscuro lighting
-    if (isEnemy) {
-      // Conical Norman spangenhelm with steel highlight & mail aventail
-      const hg = g.createLinearGradient(-18, -98, 20, -64);
-      hg.addColorStop(0, '#495159'); hg.addColorStop(0.55, '#dce5ee'); hg.addColorStop(1, '#2c3238');
-      g.fillStyle = '#535c66'; // chainmail coif
-      g.beginPath(); g.ellipse(-1, -66, 17, 18, 0, 0, Math.PI * 2); g.fill();
-      g.fillStyle = '#cfa785'; g.fillRect(-5, -73, 17, 12);
-      g.fillStyle = hg; g.strokeStyle = '#1b1f24'; g.lineWidth = 1.8;
-      g.beginPath(); g.moveTo(-20, -73); g.quadraticCurveTo(0, -108, 21, -73); g.closePath(); g.fill(); g.stroke();
-      g.fillStyle = '#9aa6b2'; g.fillRect(6, -74, 4, 15); // nasal guard
-    } else {
-      // Noble Saxon hero in mail coif with warm torchlit face profile
-      g.fillStyle = '#5c6670';
-      g.beginPath(); g.arc(-2, -73, 19, 0, Math.PI * 2); g.fill();
-      const fg = g.createRadialGradient(8, -76, 2, 4, -72, 16);
-      fg.addColorStop(0, '#f4cba3'); fg.addColorStop(1, '#9c6844');
-      g.fillStyle = fg;
-      g.beginPath(); g.arc(5, -72, 13.5, 0, Math.PI * 2); g.fill();
-      g.fillStyle = '#3a2212';
-      g.fillRect(4, -77, 10, 3); // brow
-      g.beginPath(); g.arc(8, -64, 7, 0, Math.PI); g.fill(); // trimmed Saxon beard
+    // Subtle crisp white-gold impact highlight flash on damage (zero ugly red neon aura!)
+    if (f.hurt > 0.12 && !dead) {
+      g.globalCompositeOperation = 'lighter';
+      const hg = g.createRadialGradient(0, -drawH * 0.58, 4, 0, -drawH * 0.58, drawW * 0.42);
+      hg.addColorStop(0, `rgba(255, 224, 152, ${f.hurt * 0.75})`);
+      hg.addColorStop(1, 'rgba(255, 160, 70, 0)');
+      g.fillStyle = hg;
+      g.beginPath(); g.arc(0, -drawH * 0.58, drawW * 0.42, 0, Math.PI * 2); g.fill();
+      g.globalCompositeOperation = 'source-over';
     }
 
-    if (f.state === 'stunned') {
-      for (let i = 0; i < 3; i++) {
-        const a = this.t * 8 + i * 2.1;
-        g.fillStyle = '#ffe878';
-        g.beginPath(); g.arc(Math.cos(a) * 24, -106 + Math.sin(a) * 6, 4.5, 0, Math.PI * 2); g.fill();
+    // Draw gleaming forged broadsword firmly anchored in the warrior's gauntleted hand!
+    if (!dead && this.bladeImg.complete && this.bladeImg.naturalWidth) {
+      const handX = dir * drawW * 0.10;
+      const handY = -drawH * 0.54;
+      const bLen = drawH * 0.62;
+      const bH = bLen * (this.bladeImg.naturalHeight / this.bladeImg.naturalWidth);
+
+      g.save();
+      g.translate(handX, handY);
+      if (isEnemy) g.scale(-1, 1);
+      g.rotate(f.bladeAng);
+      // Anchor grip cleanly right at hand (x ~ 16% along sword_blade.png)
+      g.shadowColor = 'rgba(0, 0, 0, 0.55)';
+      g.shadowBlur = 8;
+      g.drawImage(this.bladeImg, -bLen * 0.16, -bH * 0.5, bLen, bH);
+
+      // Subtle painterly silver-gold steel glint motion trail during active Strike!
+      if (f.state === 'strike') {
+        g.globalCompositeOperation = 'lighter';
+        const sg = g.createLinearGradient(0, -bLen * 0.72, bLen * 0.72, 0);
+        sg.addColorStop(0, 'rgba(255, 240, 190, 0)');
+        sg.addColorStop(0.65, isEnemy ? 'rgba(255, 168, 112, 0.36)' : 'rgba(255, 244, 196, 0.44)');
+        sg.addColorStop(1, 'rgba(255, 250, 224, 0.65)');
+        g.strokeStyle = sg;
+        g.lineWidth = 5;
+        g.beginPath(); g.arc(0, 0, bLen * 0.70, -1.05, 0.08); g.stroke();
       }
+
+      // Incandescent telegraph steel glint right at tip of raised blade during Enemy Windup!
+      if (isEnemy && f.state === 'windup') {
+        const pulse = 1 + Math.sin(this.t * 34) * 0.24;
+        g.globalCompositeOperation = 'lighter';
+        const wg = g.createRadialGradient(bLen * 0.78, 0, 2, bLen * 0.78, 0, 30 * pulse);
+        wg.addColorStop(0, '#fff7c2');
+        wg.addColorStop(0.35, 'rgba(255, 102, 42, 0.88)');
+        wg.addColorStop(1, 'rgba(255, 45, 18, 0)');
+        g.fillStyle = wg;
+        g.beginPath(); g.arc(bLen * 0.78, 0, 30 * pulse, 0, Math.PI * 2); g.fill();
+      }
+
+      // Cool icy steel deflect glint along blade during Parry!
+      if (f.state === 'parry') {
+        g.globalCompositeOperation = 'lighter';
+        const pg = g.createRadialGradient(bLen * 0.45, 0, 3, bLen * 0.45, 0, 38);
+        pg.addColorStop(0, 'rgba(196, 236, 255, 0.52)');
+        pg.addColorStop(1, 'rgba(120, 190, 255, 0)');
+        g.fillStyle = pg;
+        g.beginPath(); g.arc(bLen * 0.45, 0, 38, 0, Math.PI * 2); g.fill();
+      }
+      g.restore();
     }
 
-    // Articulated Sword Arm & Tapered Medieval Broadsword
-    let armAng = -0.32;
-    if (f.state === 'windup') armAng = -1.68;
-    else if (f.state === 'strike') armAng = 0.14;
-    else if (f.state === 'parry') armAng = -0.96;
-    else if (f.state === 'stunned') armAng = 0.92;
-
-    g.save();
-    g.translate(12, -34);
-    g.rotate(armAng);
-    g.fillStyle = '#6a747e'; g.strokeStyle = '#1d2228'; g.lineWidth = 1.6;
-    g.beginPath(); g.roundRect(0, -7, 36, 13, 5); g.fill(); g.stroke();
-    // Brass pommel, leather grip & curved quillon crossguard
-    g.fillStyle = '#e5bd5c'; g.beginPath(); g.arc(18, 0, 5.5, 0, Math.PI * 2); g.fill();
-    g.fillStyle = '#472712'; g.fillRect(22, -4, 13, 8);
-    g.fillStyle = '#e6bf5e'; g.strokeStyle = '#4f350d'; g.lineWidth = 1.2;
-    g.beginPath(); g.roundRect(33, -22, 6.5, 44, 3); g.fill(); g.stroke();
-    // Forged fuller steel blade with gleaming bevel
-    const bg = g.createLinearGradient(39, -6, 134, 6);
-    bg.addColorStop(0, '#c8d4df'); bg.addColorStop(0.5, '#ffffff'); bg.addColorStop(1, '#98a6b3');
-    g.fillStyle = bg; g.strokeStyle = '#29323b'; g.lineWidth = 1.3;
-    g.beginPath(); g.moveTo(39, -5.5); g.lineTo(118, -3.2); g.lineTo(136, 0); g.lineTo(118, 3.2); g.lineTo(39, 5.5); g.closePath();
-    g.fill(); g.stroke();
-    g.strokeStyle = 'rgba(65,78,92,0.55)'; g.beginPath(); g.moveTo(42, 0); g.lineTo(112, 0); g.stroke();
-
-    if (isEnemy && f.state === 'windup') {
-      const wg = g.createRadialGradient(118, 0, 2, 118, 0, 18);
-      wg.addColorStop(0, '#fff5b8'); wg.addColorStop(0.4, 'rgba(255,90,48,0.85)'); wg.addColorStop(1, 'rgba(255,60,20,0)');
-      g.fillStyle = wg; g.beginPath(); g.arc(118, 0, 18 + Math.sin(this.t * 36) * 4, 0, Math.PI * 2); g.fill();
-    }
-    if (f.state === 'strike') {
-      g.strokeStyle = isEnemy ? 'rgba(255, 128, 84, 0.72)' : 'rgba(255, 240, 170, 0.84)';
-      g.lineWidth = 11;
-      g.beginPath(); g.arc(14, 0, 120, -1.25, 0.16); g.stroke();
-    }
-    if (f.state === 'parry') {
-      g.strokeStyle = 'rgba(148, 222, 255, 0.78)';
-      g.lineWidth = 5;
-      g.beginPath(); g.arc(46, 0, 48, -0.85, 0.85); g.stroke();
+    // Golden daze stars above staggered guard after a successful Steel Parry!
+    if (isEnemy && f.state === 'stunned' && !dead) {
+      g.save();
+      g.globalCompositeOperation = 'lighter';
+      for (let i = 0; i < 3; i++) {
+        const a = this.t * 7.5 + i * 2.1;
+        const sx = Math.cos(a) * 28, sy = -drawH * 1.03 + Math.sin(a) * 6;
+        const sg = g.createRadialGradient(sx, sy, 1, sx, sy, 8);
+        sg.addColorStop(0, '#fff7b0'); sg.addColorStop(1, 'rgba(255, 200, 70, 0)');
+        g.fillStyle = sg; g.beginPath(); g.arc(sx, sy, 8, 0, Math.PI * 2); g.fill();
+      }
+      g.restore();
     }
     g.restore();
+  }
 
-    g.restore(); // end lean
+  _drawAmigaDuelist(g, sheet, totalFrames, frameIdx, cx, floorY, drawH) {
+    if (!sheet.complete || !sheet.naturalWidth) return;
+    const fw = sheet.naturalWidth / totalFrames, fh = sheet.naturalHeight;
+    const drawW = drawH * (fw / fh);
+    g.save();
+    g.imageSmoothingEnabled = false;
+    g.drawImage(sheet, frameIdx * fw, 0, fw, fh, cx - drawW * 0.5, floorY - drawH, drawW, drawH);
     g.restore();
   }
 
@@ -419,40 +440,62 @@ export class SwordGame {
     if (img.complete && img.naturalWidth) g.drawImage(img, 0, 0, W, H);
     else { g.fillStyle = '#0e1422'; g.fillRect(0, 0, W, H); }
 
-    // Live warm torchlight flicker on the stone courtyard!
-    const flick = 0.82 + Math.sin(this.t * 17) * 0.1 + Math.sin(this.t * 29) * 0.08;
-    const tg = g.createRadialGradient(W * 0.35, H * 0.44, 10, W * 0.35, H * 0.48, W * 0.34);
-    tg.addColorStop(0, `rgba(255, 175, 64, ${0.24 * flick})`);
-    tg.addColorStop(1, 'rgba(255, 110, 20, 0)');
+    // Live flickering warm Rembrandt stairwell torchlight + rising night embers!
+    const flick = 0.84 + Math.sin(this.t * 17) * 0.09 + Math.sin(this.t * 29) * 0.07;
+    g.save();
+    g.globalCompositeOperation = 'lighter';
+    const tg = g.createRadialGradient(W * 0.345, H * 0.455, 6, W * 0.345, H * 0.49, W * 0.36);
+    tg.addColorStop(0, `rgba(255, 198, 92, ${0.32 * flick})`);
+    tg.addColorStop(0.35, `rgba(255, 132, 38, ${0.15 * flick})`);
+    tg.addColorStop(1, 'rgba(255, 90, 15, 0)');
     g.fillStyle = tg;
     g.fillRect(0, 0, W, H);
+    for (const em of this.embers) {
+      g.fillStyle = 'rgba(255, 196, 98, 0.55)';
+      g.beginPath();
+      g.arc((em.x + Math.sin(this.t * 3 + em.ph) * 0.012) * W, em.y * H, 1.8, 0, Math.PI * 2);
+      g.fill();
+    }
+    g.restore();
 
-    // Draw Saxon Hero (left) & Norman Guard (right)
-    const floorY = H * 0.77;
-    this._drawFighter(g, this.player, this.player.x * W, floorY, 1, this.playerLord.color, this.playerLord.border, false);
-    if (this.enemy.hp > 0) {
-      this._drawFighter(g, this.enemy, this.enemy.x * W, floorY, -1, this.targetLord.color, this.targetLord.border, true);
+    const p = this.player, e = this.enemy;
+    const floorY = H * 0.88;
+
+    if (this.artMode === 'amiga') {
+      const pf = p.hp <= 0 ? 6 : p.state === 'strike' ? 4 : p.state === 'parry' ? 3 : p.walking > 0 ? 1 + (Math.floor(p.walking) % 2) : 0;
+      const ef = e.hp <= 0 ? 7 : e.state === 'stunned' ? 6 : e.state === 'parry' ? 5 : e.state === 'strike' ? 4 : e.state === 'windup' ? 3 : e.walking > 0 ? 1 + (Math.floor(e.walking) % 2) : 0;
+      this._drawAmigaDuelist(g, this.heroAmiga, 7, pf, p.x * W, floorY, Math.round(H * 0.30));
+      this._drawAmigaDuelist(g, this.guardAmiga, 8, ef, e.x * W, floorY, Math.round(H * 0.30));
+    } else {
+      const drawH = Math.round(H * 0.44);
+      this._drawOilWarrior(g, this.heroBody, p, p.x * W, floorY, drawH, false);
+      this._drawOilWarrior(g, e.isCaptain ? this.captainBody : this.guardBody, e, e.x * W, floorY, drawH, true);
     }
 
-    // Steel clash sparks
+    // Molten steel clash sparks bouncing across wet cobblestones
     g.save();
     g.globalCompositeOperation = 'lighter';
     for (const s of this.sparks) {
       g.globalAlpha = Math.max(0, s.life * 2);
-      g.fillStyle = s.col;
-      g.beginPath(); g.arc(s.x, s.y, 3.2, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = s.col;
+      g.lineWidth = 2.6;
+      g.beginPath(); g.moveTo(s.x, s.y); g.lineTo(s.x - s.vx * 0.028, s.y - s.vy * 0.028); g.stroke();
     }
     g.restore();
+
+    const vig = g.createRadialGradient(W * 0.5, H * 0.5, W * 0.30, W * 0.5, H * 0.5, W * 0.65);
+    vig.addColorStop(0, 'rgba(0,0,0,0)');
+    vig.addColorStop(1, 'rgba(4, 6, 12, 0.54)');
+    g.fillStyle = vig; g.fillRect(0, 0, W, H);
     g.restore();
 
     // Top health & raid HUD
     g.save();
-    g.fillStyle = 'rgba(14, 10, 8, 0.86)';
+    g.fillStyle = 'rgba(14, 10, 8, 0.88)';
     g.fillRect(0, 0, W, 68);
     g.strokeStyle = '#d4a64c'; g.lineWidth = 1.5;
     g.beginPath(); g.moveTo(0, 68); g.lineTo(W, 68); g.stroke();
 
-    // Player health bar
     g.fillStyle = '#fae19c'; g.font = 'bold 13px Georgia, serif'; g.textAlign = 'left';
     g.fillText(`${this.playerLord.name}`, 18, 22);
     g.fillStyle = '#2e221b'; g.fillRect(18, 30, 220, 16);
@@ -460,13 +503,11 @@ export class SwordGame {
     g.fillRect(18, 30, 220 * Math.max(0, this.player.hp / this.player.maxHp), 16);
     g.strokeStyle = '#e6c57a'; g.strokeRect(18, 30, 220, 16);
 
-    // Center raid progress
     g.fillStyle = '#e7d5b1'; g.font = 'bold 12px system-ui, sans-serif'; g.textAlign = 'center';
     g.fillText(`NIGHT RAID · ${this.castleName.toUpperCase()} CASTLE`, W / 2, 24);
     g.fillStyle = '#f5cb66';
     g.fillText(`GUARD ${this.guardNum} OF ${this.guardsTotal}${this.hasCaptiveLady ? '  ·  ♥ RESCUE MISSION' : ''}`, W / 2, 46);
 
-    // Enemy health bar
     g.fillStyle = '#ff9d8f'; g.font = 'bold 13px Georgia, serif'; g.textAlign = 'right';
     g.fillText(this.enemy.name, W - 18, 22);
     g.fillStyle = '#2e221b'; g.fillRect(W - 238, 30, 220, 16);
@@ -474,8 +515,7 @@ export class SwordGame {
     g.fillRect(W - 238, 30, 220 * Math.max(0, this.enemy.hp / this.enemy.maxHp), 16);
     g.strokeStyle = '#e6c57a'; g.strokeRect(W - 238, 30, 220, 16);
 
-    // Bottom prompt
-    g.fillStyle = 'rgba(14, 10, 8, 0.86)';
+    g.fillStyle = 'rgba(14, 10, 8, 0.88)';
     g.fillRect(W * 0.08, H - 50, W * 0.84, 34);
     g.strokeStyle = '#d4a64c';
     g.strokeRect(W * 0.08, H - 50, W * 0.84, 34);
