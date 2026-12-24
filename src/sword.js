@@ -69,7 +69,7 @@ export class SwordGame {
     // Touch or click him high to cut high, low to cut low. The right button parries.
     this._onDown = e => {
       if (e.button === 2) return this.doParry();
-      this.doStrike(this.view.toScene(e).y < this._height('high') + this._tall() * 0.17 ? 'high' : 'low');
+      this.doStrike(this.cine.at(this.view.toScene(e), this.artMode === 'amiga').y < this._height('high') + this._tall() * 0.17 ? 'high' : 'low');
     };
     window.addEventListener('keydown', this._onKeyDown);
     window.addEventListener('keyup', this._onKeyUp);

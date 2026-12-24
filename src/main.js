@@ -6,7 +6,7 @@ import {
   getTotalArmy, getGarrisonForTerritory, getValidConquestTargets,
   checkCampaignEnd, advanceMonth, saveGame, loadGame, clearSave,
   setGarrisonForTerritory, resolveInvasion, baseGarrison, addArmies, TOURNAMENT_PURSE,
-  recallStrandedArmy, chances, homeGuard, strikeForce, commitMuster, outlook, disgrace, banished
+  recallStrandedArmy, recruit, chances, homeGuard, strikeForce, commitMuster, outlook, disgrace, banished
 } from './state.js';
 import { EnglandMap } from './map.js';
 import { JoustGame } from './joust.js';
@@ -29,7 +29,7 @@ let artMode = (settings.art || state?.artMode) === 'amiga' ? 'amiga' : 'hd';
 sound.amigaMix = !!settings.amigaMix;
 sound.muted = !!settings.muted;
 const keepSettings = () => {
-  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ art: artMode, amigaMix: sound.amigaMix, muted: sound.muted, played: settings.played })); } catch {}
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ art: artMode, amigaMix: sound.amigaMix, muted: sound.muted, played: settings.played, difficulty: settings.difficulty })); } catch {}
 };
 let activeView = 'title'; // title | select | strategy | action
 let mapController = null;
@@ -445,7 +445,7 @@ function openGallery() {
 // 2. SAXON HERO SELECTION
 // ==========================================
 let selectedHero = 0;
-let selectedDiff = settings.played || state ? 1 : 0; // someone new starts on Easy
+let selectedDiff = settings.difficulty ?? state?.difficulty ?? (settings.played ? 1 : 0); // what you chose last time. Someone new starts on Easy
 const DIFFICULTY = ['Your rivals raise smaller armies and attack less often. Best for a first campaign.', 'The realm as it was in 1986.', 'Rich, aggressive barons with larger armies.'];
 
 function renderHeroSelect() {
@@ -463,7 +463,7 @@ function renderHeroSelect() {
       return `<span class="${lbl === 'Strong' ? 'stat-strong' : lbl === 'Good' ? 'stat-good' : ''}">${lbl}</span>`;
     };
     return `
-      <div class="lord-card ${selectedHero === id ? 'selected' : ''}" data-hero="${id}">
+      <div class="lord-card ${selectedHero === id ? 'selected' : ''}" data-hero="${id}" role="button" tabindex="0" aria-pressed="${selectedHero === id}">
         ${portrait(id, 'lord-portrait')}
         <h3>${l.name}</h3>
         <div class="lord-motto">“${h.motto}”</div>
@@ -504,18 +504,22 @@ function renderHeroSelect() {
       sound.init(); sound.playClick();
       selectedHero = Number(el.dataset.hero);
       renderHeroSelect();
+      stage.querySelector(`[data-hero="${selectedHero}"]`).focus({ preventScroll: true });
     };
+    el.onkeydown = e => { if (e.code === 'Enter' || e.code === 'Space') { e.preventDefault(); el.click(); } };
   });
   stage.querySelectorAll('[data-diff]').forEach(el => {
     el.onclick = () => {
       sound.init(); sound.playClick();
       selectedDiff = Number(el.dataset.diff);
       renderHeroSelect();
+      stage.querySelector(`[data-diff="${selectedDiff}"]`).focus({ preventScroll: true });
     };
   });
   const begin = () => {
     sound.playHorn([62, 69, 74]);
-    settings.played = true; keepSettings();
+    settings.played = true; settings.difficulty = selectedDiff; keepSettings();
+    deeds = []; report = unread = null; // the last campaign's news is not this one's
     state = createNewGame(selectedHero, selectedDiff);
     state.artMode = artMode;
     saveGame(state);
@@ -613,6 +617,7 @@ function renderStrategy() {
   } else stage.querySelector('.map-frame').appendChild(mapView.canvas);
   mapController = mapView;
   mapController.hovered = -1;
+  mapController.at = state.selectedTerritory; // where the arrow keys start from
   stage.querySelector('#mapCancel').onclick = () => { sound.playClick(); cancelSelection(); };
   updateShireCard(-1);
   report = null;
@@ -648,6 +653,7 @@ const shortArmy = a => [[a.soldiers, 'soldier'], [a.knights, 'knight'], [a.catap
 
 // What is happening this month, shown over the map until the next order.
 let report = null, deeds = [];
+let unread = null; // a report that came with an attack on you, kept until the fighting is over
 
 // One plain sentence about how taking this shire would go.
 function verdict(o, t) {
@@ -656,8 +662,7 @@ function verdict(o, t) {
   if (o.yields) return { tone: 'good', text: `Yields without a fight: ${o.need} men are enough and you have ${n}.` };
   const robin = state.robinBattleBoost ? ' (with Robin’s archers)' : '';
   if (t.castle) return { tone: o.tone, text: `${o.walled.word} against the walls${o.tone !== o.walled.tone ? `. ${o.word} once your catapults break them` : ''}${robin}.` };
-  const short = o.need - n;
-  return { tone: o.tone, text: `${o.word}${robin}.${o.free && short <= 12 ? ` With ${short} more ${short === 1 ? 'man' : 'men'} they would yield without a fight.` : ''}` };
+  return { tone: o.tone, text: `${o.word}${robin}.${o.free && o.short <= 12 ? ` Raise ${o.short} more ${o.short === 1 ? 'soldier' : 'soldiers'} and they would yield without a fight.` : ''}` };
 }
 
 // The orders you can give about one shire, best first.
@@ -713,7 +718,7 @@ function counsel() {
   const men = getTotalArmy(strikeForce(state)), tax = t => `+${t.income}g a month`;
   const free = looks.find(x => x.o.yields);
   if (free) return { text: `${free.t.name} will yield to you without a fight (${tax(free.t)}).`, act: show(free.t.id) };
-  const near = looks.filter(x => x.o.free).map(x => ({ ...x, short: x.o.need - men })).sort((a, b) => a.short - b.short)[0];
+  const near = looks.filter(x => x.o.free).map(x => ({ ...x, short: x.o.short })).sort((a, b) => a.short - b.short)[0];
   if (near && near.short <= p.gold) return { text: `${near.short} more ${near.short === 1 ? 'soldier' : 'soldiers'} and ${near.t.name} will yield without a fight.`, act: openBuildArmy };
   const sure = looks.find(x => men && x.o.tone === 'good' && (!x.t.castle || (x.o.force.catapults && x.o.ratio > 1.3)));
   if (sure) return { text: `You are strong enough to take ${sure.t.name}${sure.t.castle ? ' Castle' : ''} (${tax(sure.t)}).`, act: show(sure.t.id) };
@@ -724,7 +729,10 @@ function counsel() {
 }
 
 function refreshSidebar() {
-  if (activeView === 'strategy') renderStrategy();
+  if (activeView !== 'strategy') return;
+  const at = stage.querySelector('.sidebar')?.scrollTop || 0; // on a phone the orders are further down: stay there
+  renderStrategy();
+  stage.querySelector('.sidebar').scrollTop = at;
 }
 
 function logEvent(msg) {
@@ -771,7 +779,7 @@ function buyCatapult(target) {
   const p = getPlayer(state);
   if (p.gold < UNIT_COSTS.catapults) return;
   p.gold -= UNIT_COSTS.catapults;
-  p.homeArmy.catapults++;
+  recruit(state, 'catapults', 1);
   sound.playGold();
   logEvent('A catapult was built for your army.');
   state.selectedTerritory = target;
@@ -901,7 +909,7 @@ function openBuildArmy() {
 
     const buy = (unit, qty, cost) => {
       if (p.gold < cost) return;
-      p.gold -= cost; p.homeArmy[unit] += qty;
+      p.gold -= cost; recruit(state, unit, qty);
       sound.playGold(); saveGame(state); modalOnClose = null; renderShop();
     };
     stage.querySelector('#buyS1').onclick = () => buy('soldiers', 1, 1);
@@ -950,10 +958,10 @@ function openCampaignOrders() {
       bodyHtml: `<p style="font-size:13.5px">Everyone not guarding ${home} marches together. They can strike any shire that touches your land.</p>
         ${row('soldiers', 'Soldiers', 5)}${row('knights', 'Knights', 1)}${row('catapults', 'Catapults', 1)}`,
       buttons: [
-        ...(getTotalArmy(force) ? [{ label: 'Choose Where to March →', cls: 'gold', onClick: () => { refreshSidebar(); chooseMarch(); } }] : [{ label: 'Build Army', cls: 'gold', onClick: () => { refreshSidebar(); openBuildArmy(); } }]),
-        { label: 'Back to Map', onClick: refreshSidebar }
+        ...(getTotalArmy(force) ? [{ label: 'Choose Where to March →', cls: 'gold', onClick: chooseMarch }] : [{ label: 'Build Army', cls: 'gold', onClick: openBuildArmy }]),
+        { label: 'Back to Map' }
       ],
-      onClose: () => saveGame(state)
+      onClose: () => { saveGame(state); refreshSidebar(); } // by a button, the × or Escape
     });
     stage.querySelectorAll('[data-u]').forEach(b => {
       b.onclick = () => {
@@ -1091,7 +1099,7 @@ function handleRaidOutcome(targetLord, terr, hasLady, res) {
       return;
     }
 
-    const loot = Math.max(8, Math.floor(targetLord.gold * 0.55));
+    const bare = targetLord.gold < 8, loot = Math.max(8, Math.floor(targetLord.gold * 0.55));
     targetLord.gold = Math.max(0, targetLord.gold - loot);
     p.gold += loot;
     state.stats.goldPlundered += loot;
@@ -1101,19 +1109,19 @@ function handleRaidOutcome(targetLord, terr, hasLady, res) {
       title: 'Daring Night Plunder!',
       kicker: `${terr.name} Castle`,
       sceneHd: 'courtyard.jpg', sceneAmiga: 'sword2.png',
-      bodyHtml: `<p>You cut down the castle captain, burst into ${targetLord.name}’s vault, and escape into the moonlit hills with <b>${loot} gold</b>!</p>`,
+      bodyHtml: `<p>You cut down the castle captain, burst into ${targetLord.name}’s vault, and escape into the moonlit hills with <b>${loot} gold</b>${bare ? ', most of it in silver plate, for the coffers were nearly bare' : ''}!</p>`,
       buttons: [{ label: 'Return to Map', cls: 'gold', onClick: () => endPlayerTurn() }]
     });
   } else if (res.captured) {
     const ransom = Math.min(p.gold, Math.max(5, Math.floor(p.gold * 0.45)));
     p.gold -= ransom;
     targetLord.gold += ransom;
-    logEvent(`Captured raiding ${terr.name} Castle; paid ${ransom} gold ransom to ${targetLord.name}.`);
+    logEvent(`Captured raiding ${terr.name} Castle; ${ransom ? `paid ${ransom} gold ransom to ${targetLord.name}` : `${targetLord.name} let you go for want of a ransom`}.`);
     showModal({
       title: 'Captured & Ransomed!',
       kicker: `${terr.name} Dungeons`,
-      bodyHtml: `<p>You fought valiantly, but the castle watch overwhelmed you. You must pay <b>${ransom} gold</b> to ${targetLord.name} to secure your release.</p>`,
-      buttons: [{ label: 'Pay Ransom', cls: 'gold', onClick: () => endPlayerTurn() }]
+      bodyHtml: `<p>You fought valiantly, but the castle watch overwhelmed you. ${ransom ? `You must pay <b>${ransom} gold</b> to ${targetLord.name} to secure your release.` : `You have no gold to pay a ransom, so ${targetLord.name} turns you out on the road with nothing but your shame.`}</p>`,
+      buttons: [{ label: ransom ? 'Pay Ransom' : 'Limp Home', cls: 'gold', onClick: () => endPlayerTurn() }]
     });
   } else {
     logEvent(`Retreated from the night raid on ${terr.name} Castle.`);
@@ -1342,6 +1350,8 @@ function openRealmLedger() {
 }
 
 // --- END PLAYER TURN & AI MONTH ---
+const monthReport = news => ({ title: `${MONTHS[state.month]} ${state.year}`, lines: news.length > 6 ? [...news.slice(0, 6), `…and ${news.length - 6} more in the Royal Chronicle`] : news });
+
 function endPlayerTurn() {
   const check = checkCampaignEnd(state);
   if (check.ended) { renderEnding(check); return; }
@@ -1350,10 +1360,10 @@ function endPlayerTurn() {
   const { events, incomingAttack, tournamentInvite } = advanceMonth(state);
   const news = [...deeds, ...events].map(e => e.replace(/^\w+ \d{4}: /, ''));
   deeds = [];
-  report = { title: `${MONTHS[state.month]} ${state.year}`, lines: news.length > 6 ? [...news.slice(0, 6), `…and ${news.length - 6} more in the Royal Chronicle`] : news };
+  report = monthReport(news);
 
   renderStrategy();
-  if (incomingAttack) { openInvasion(state.pendingAction); return; }
+  if (incomingAttack) { unread = news; openInvasion(state.pendingAction); return; }
   if (tournamentInvite !== null) {
     openTournamentSetup(tournamentInvite);
   }
@@ -1369,6 +1379,7 @@ function openInvasion(attack) {
     logEvent(lost ? `${atk.name} seized ${terr.name} from your realm!` : `Drove ${atk.name} back from ${terr.name}!`);
     const end = checkCampaignEnd(state);
     if (end.ended) { renderEnding(end); return; }
+    if (unread) { report = monthReport([...deeds, ...unread]); deeds = []; unread = null; }
     renderStrategy();
     showModal({
       title: lost ? `${terr.name} Is Lost` : `${terr.name} Holds!`,

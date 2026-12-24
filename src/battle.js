@@ -42,7 +42,6 @@ export class BattleGame {
     this.bgAmiga = this.bgHd; // repainted in Amiga colours: the disks have no field battle, and their castle has giants painted on the grass
     this.art = { foot: loadImage('/art/hd/sprites/fig_foot.webp'), horse: loadImage('/art/hd/sprites/fig_horse.webp'), host: loadImage('/art/hd/sprites/fig_host.webp') };
     this.ground = castle ? CASTLE : FIELD;
-    this.big = this.artMode === 'amiga' ? 1.3 : 1; // on 320×200 a man needs a few more dots
     this.sprites = new Map();
     this.loosed = 9;          // seconds since the last flight of arrows
     this.boulderHd = loadImage('/art/hd/sprites/siege_boulder.png');
@@ -163,7 +162,7 @@ export class BattleGame {
   }
 
   _y(depth) { return lerp(this.ground.top, this.ground.bottom, depth); }
-  _size(depth) { return lerp(this.ground.far, this.ground.near, depth) * this.big; }
+  _size(depth) { return lerp(this.ground.far, this.ground.near, depth) * (this.artMode === 'amiga' ? 1.3 : 1); } // on 320×200 a man needs a few more dots
 
   // Where the two lines meet. No line of men is ever straight.
   _front(depth) { return W * (0.5 + this.line * 0.2) + Math.sin(depth * 9 + 1) * 15 + Math.sin(depth * 23 + this.t * 0.7) * 5; }
@@ -402,12 +401,14 @@ export class BattleGame {
 
   // Hundreds of men are drawn every frame, so each pose is dyed, shrunk and hazed by distance once and kept.
   _sprite(side, sheet, pose, depth) {
+    const amiga = this.artMode === 'amiga', fine = amiga ? 0.5 : clamp(this.canvas.width / (W - this.view.offX * 2) * 1.15, 0.8, 2.3);
+    // The art style was switched or the phone turned: men drawn for the old picture are the wrong size for this one.
+    if (this.cutFor !== `${amiga}${fine.toFixed(1)}`) { this.sprites.clear(); this.cutFor = `${amiga}${fine.toFixed(1)}`; }
     const step = Math.round(depth * 6), key = `${side}${sheet}${pose}${step}`;
     if (this.sprites.has(key)) return this.sprites.get(key);
     const img = dyeCloth(this.art[sheet], side === 1 ? this.playerLord.color : this.enemyColor);
     if (!img) return null;
-    const [frames, paint] = SHEET[sheet], f = frames[pose], amiga = this.artMode === 'amiga';
-    const fine = amiga ? 0.5 : clamp(this.canvas.width / (W - this.view.offX * 2) * 1.15, 0.8, 2.3);
+    const [frames, paint] = SHEET[sheet], f = frames[pose];
     const size = this._size(step / 6) * paint, k = Math.min(1, size * fine);
     const c = document.createElement('canvas');
     c.width = Math.max(1, Math.ceil(f[2] * k)); c.height = Math.max(1, Math.ceil(f[3] * k));
