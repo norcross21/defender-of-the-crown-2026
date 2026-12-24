@@ -94,6 +94,26 @@ const fresh = () => {
   assert.ok(got.territories.filter(t => t.castle && t.homeCastleOf === null).every(t => t.garrison.knights > 0), 'castles in old saves must keep their knights');
 }
 
+{ // A shire wagered away with the campaign army in it: the army goes home. One that is still yours keeps it.
+  const { st, p, foe } = fresh();
+  st.territories[1].owner = 0; p.campaignArmy = { ...army(20, 2, 1), location: 1 };
+  assert.equal(S.recallStrandedArmy(st), false);
+  assert.equal(p.campaignArmy.location, 1);
+  const before = men(p.homeArmy);
+  st.territories[1].owner = foe.id;
+  assert.equal(S.recallStrandedArmy(st), true);
+  assert.deepEqual(men(p.homeArmy), [before[0] + 20, before[1] + 2, before[2] + 1]);
+  assert.deepEqual([S.getTotalArmy(p.campaignArmy), p.campaignArmy.location], [0, p.homeTerritory]);
+}
+{ // Borders run both ways, in new games and in old saves.
+  const { st } = fresh();
+  const oneWay = s => s.territories.flatMap(t => t.neighbors.filter(n => !s.territories[n].neighbors.includes(t.id)).map(n => `${t.name} > ${s.territories[n].name}`));
+  assert.deepEqual(oneWay(st), []);
+  st.territories[6].neighbors.push(4);
+  S.saveGame(st);
+  assert.deepEqual(oneWay(S.loadGame()), []);
+}
+
 // ---- Joust
 const W = 1280, H = 720;
 const lord = (jousting, swordplay = 6, leadership = 7) => ({ name: 'Test Lord', short: 'Lord', color: '#2b5ca8', jousting, swordplay, leadership });
@@ -135,6 +155,13 @@ assert.ok(held > field && field > storm, `walls: defending ${held}, field ${fiel
 {
   const r = battle(army(20, 2), army(20, 2), {}, 'retreat');
   assert.ok(r.retreated && !r.won && r.playerArmy.soldiers > 0);
+}
+
+{ // Outflanking ends with the last knight, and cannot be ordered without one.
+  const g = new BattleGame(makeCanvas(), { territoryName: 'X', playerLord: lord(7), enemyName: 'Y', playerArmy: army(60, 1), enemyArmy: army(60), artMode: 'hd' });
+  g.setTactic('outflank'); assert.equal(g.tactic, 'outflank');
+  g.pArmy.knights = 0; g._clashRound(); assert.equal(g.tactic, 'stand');
+  g.setTactic('outflank'); assert.equal(g.tactic, 'stand');
 }
 
 // ---- Every scene can be walked out of, and says you lost

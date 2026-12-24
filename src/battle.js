@@ -102,6 +102,7 @@ export class BattleGame {
 
   setTactic(tac) {
     if (this.finished) return;
+    if (tac === 'outflank' && this.pArmy.knights <= 0) { this.banner = 'You have no knights left to outflank them.'; return; }
     this.tactic = tac;
     sound.playClick();
     if (tac === 'ferocious') {
@@ -110,8 +111,8 @@ export class BattleGame {
     } else if (tac === 'stand') {
       this.banner = 'Stand and fight. Shields locked, fewer losses.';
     } else if (tac === 'outflank') {
-      this.banner = this.pArmy.knights > 0 ? 'Your knights sweep round their flank!' : 'You have no knights left to outflank them.';
-      if (this.pArmy.knights > 0) sound.playHooves(0.75, 1.05);
+      this.banner = 'Your knights sweep round their flank!';
+      sound.playHooves(0.75, 1.05);
     } else if (tac === 'retreat') {
       this.banner = 'Sound the retreat! Save what men you can.';
       sound.playHorn([62, 57, 53]);
@@ -204,6 +205,9 @@ export class BattleGame {
       this.banner = this.mode === 'defend' ? `${this.territoryName} has fallen.` : 'Your army is destroyed.';
       this._end({ won: false, retreated: false }, 2.2);
       sound.playHorn([57, 53, 50]);
+    } else if (this.tactic === 'outflank' && this.pArmy.knights <= 0) {
+      this.tactic = 'stand';
+      this.banner = 'Your last knight has fallen. The foot soldiers stand and fight.';
     }
   }
 
