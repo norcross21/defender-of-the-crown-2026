@@ -162,8 +162,8 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
   font-family: system-ui, sans-serif; font-size: 11px;
   padding: 3px 2px; border-bottom: 1px solid rgba(90, 58, 28, 0.2);
 }
-.stat-strong { color: #7a1c14; font-weight: 800; }
-.stat-good { color: #1c5a32; font-weight: 700; }
+.stat-strong { color: #14572b; font-weight: 800; }
+.stat-good { color: #6b5312; font-weight: 700; }
 
 /* Strategic Map Layout (Left Map Canvas + Right Illuminated Command Ledger) */
 .strategy-wrap {
@@ -420,6 +420,7 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 
 @media (max-width: 900px) and (orientation: portrait) {
   .modal-backdrop.has-scene { align-items: flex-end; background-size: cover; background-position: center top; }
+  .modal-backdrop.panel-left { background-position: 88% top; } /* keep Robin Hood in view */
   .modal-backdrop.has-scene::before { background: linear-gradient(180deg, rgba(10, 6, 4, 0) 25%, rgba(10, 6, 4, 0.6) 70%); }
   .modal-backdrop.has-scene .modal-card { max-height: 66vh; }
   .title-screen { align-items: center; padding: 14px; background-position: 74% center; }

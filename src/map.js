@@ -431,10 +431,21 @@ export class EnglandMap {
       this._castle(g, x, y, k * (t.homeCastleOf !== null ? 1.12 : 0.94), lord ? lord.color : '#777', t.owner === state.heroId, lord && lord.captiveLady && lord.homeTerritory === t.id);
     }
     g.textAlign = 'center'; g.lineJoin = 'round';
-    for (const { t, p: [x, y] } of items) {
+    // On a small map neighbouring names can touch. Castles keep their place; the others step aside.
+    g.font = `bold ${font}px Georgia, serif`;
+    const names = [];
+    for (const { t, p: [x, y] } of [...items].sort((a, b) => !!b.t.castle - !!a.t.castle)) {
+      const n = { t, x, ly: t.castle ? y + 9 * k + font : y + font * 0.35, w: g.measureText(t.name)?.width || 0 };
+      for (const o of names) {
+        const dx = n.x - o.x, dy = n.ly - o.ly, overX = (n.w + o.w) / 2 + 5 - Math.abs(dx), overY = font * 1.05 - Math.abs(dy);
+        if (overX <= 0 || overY <= 0) continue;
+        if (overX < font * 1.6) n.x += overX * (dx < 0 ? -1 : 1); else n.ly += overY * (dy < 0 ? -1 : 1);
+      }
+      names.push(n);
+    }
+    for (const { t, x, ly } of names) {
       const focus = t.id === this.hovered || this.highlights.has(t.id);
       g.font = `${focus ? 'bold' : '600'} ${font}px Georgia, serif`;
-      const ly = t.castle ? y + 9 * k + font : y + font * 0.35;
       g.lineWidth = 3; g.strokeStyle = amiga ? 'rgba(16, 10, 6, 0.95)' : 'rgba(250, 236, 200, 0.82)';
       g.strokeText(t.name, x, ly);
       g.fillStyle = amiga ? '#ffeecc' : focus ? '#6d1b10' : '#2e1a0a';
