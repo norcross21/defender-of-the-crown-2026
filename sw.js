@@ -1,4 +1,4 @@
-const CACHE = 'dotc-2026-v5';
+const CACHE = 'dotc-2026-v6';
 const ASSETS = ['/', '/index.html', '/manifest.json', '/src/style.css', '/src/main.js', '/src/audio.js', '/src/state.js', '/src/stage.js', '/src/cine.js', '/src/figures.js', '/src/map.js', '/src/joust.js', '/src/sword.js', '/src/siege.js', '/src/battle.js', '/src/data/amiga.js'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));

@@ -151,6 +151,34 @@ const fresh = () => {
   for (const n of [5, 12, 25, 60]) { p.homeArmy = army(n + 4); const o = S.outlook(st, open); assert.ok(o.ratio > last); last = o.ratio; assert.equal(o.yields, n >= o.need); }
   assert.equal(S.outlook(st, open).tone, 'good');
 }
+{ // "Raise N more soldiers and they will yield": buying exactly N is enough, one fewer is not, whoever guards the castle.
+  for (const guard of [null, army(10, 0, 0)]) for (const norman of [false, true]) for (const have of [4, 9, 14, 21]) {
+    const { st, p, foe } = fresh(), near = st.territories[p.homeTerritory].neighbors, open = near.find(n => st.territories[n].owner === null && !st.territories[n].castle);
+    if (norman) st.territories[near.find(n => n !== open)].owner = foe.id;
+    p.guard = guard; p.homeArmy = army(have); st.territories[open].garrison = army(18);
+    const { short, yields } = S.outlook(st, open);
+    assert.ok(short > 0 && !yields);
+    S.recruit(st, 'soldiers', short - 1); assert.equal(S.outlook(st, open).yields, false);
+    S.recruit(st, 'soldiers', 1); assert.equal(S.outlook(st, open).yields, true);
+  }
+}
+{ // A catapult bought to march does march, even if the last one was on guard when it was lost.
+  const { st, p } = fresh();
+  p.guard = army(4, 1, 1); p.homeArmy = army(20);
+  S.recruit(st, 'catapults', 1); S.recruit(st, 'knights', 1);
+  assert.deepEqual(men(S.strikeForce(st)), [16, 1, 1]);
+}
+{ // Greek fire that takes the last of the wall brings it down, as a boulder would.
+  const g = new SiegeGame(makeCanvas(), { playerLord: fresh().p, castleName: 'X', defenderName: 'Y', playerArmy: army(20, 0, 1), garrison: army(20, 2), wallIntegrity: 8 });
+  g._resolveImpact({ ammo: 'fire', hitCastle: true, short: false, destX: 0.4, destY: 0.5 });
+  assert.equal(g.wallHp, 0); assert.ok(g.fallen);
+}
+{ // A tap lands on the part of the man you see, however close the camera has drawn in.
+  const { p, foe } = fresh(), g = new SwordGame(makeCanvas(), { playerLord: p, targetLord: foe, castleName: 'X' });
+  for (let i = 0; i < 90; i++) g.step(1 / 60);
+  const c = g.cine, z = c.zoom + c.punch, back = c.at({ x: 300, y: 200 }), mid = c.at({ x: 640, y: 360 });
+  assert.ok(z > 1 && Math.abs((back.x - mid.x) * z + 340) < 1e-6 && Math.abs((back.y - mid.y) * z + 160) < 1e-6);
+}
 { // Striking his horse: the first time costs one poor shire, the second all but your home, and the lists are closed to you for a while.
   const { st, p } = fresh(), mine = st.territories.filter(t => t.owner === null && !t.castle).slice(0, 3);
   for (const t of mine) t.owner = st.heroId;

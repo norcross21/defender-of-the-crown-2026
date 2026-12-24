@@ -180,6 +180,13 @@ export function homeGuard(state) {
   return { soldiers: keep('soldiers'), knights: keep('knights'), catapults: keep('catapults') };
 }
 
+// A knight or catapult newly raised is free to march. The guard you once ordered is not topped up from it after a defeat.
+export function recruit(state, unit, qty) {
+  const p = getPlayer(state);
+  if (p.guard && unit !== 'soldiers') p.guard = { ...p.guard, [unit]: homeGuard(state)[unit] };
+  p.homeArmy[unit] += qty;
+}
+
 export function strikeForce(state) {
   const p = getPlayer(state), all = addArmies(p.homeArmy, p.campaignArmy), g = homeGuard(state);
   return { soldiers: all.soldiers - g.soldiers, knights: all.knights - g.knights, catapults: all.catapults - g.catapults };
@@ -205,8 +212,12 @@ export function outlook(state, terrId) {
   const robin = state.robinBattleBoost, foeLead = t.owner === null ? 4 : state.lords[t.owner].leadership;
   const against = wall => chances(force, p.leadership, 0, foe, foeLead, wall, robin);
   const need = Math.ceil(foe.soldiers * 1.5), free = t.owner === null && !t.castle;
+  // How many soldiers to buy before enough can march: some of every levy stay behind on guard.
+  let short = Math.max(0, need - getTotalArmy(force));
+  const marching = n => getTotalArmy(strikeForce({ ...state, lords: { ...state.lords, [state.heroId]: { ...p, homeArmy: { ...p.homeArmy, soldiers: p.homeArmy.soldiers + n } } } }));
+  while (short && short < 400 && marching(short) < need) short++;
   return {
-    force, foe, need, free, reach: getValidConquestTargets(state).includes(terrId),
+    force, foe, need, free, short, reach: getValidConquestTargets(state).includes(terrId),
     yields: free && getTotalArmy(force) >= need,
     ...against(0), walled: t.castle ? against(t.wallIntegrity) : null
   };

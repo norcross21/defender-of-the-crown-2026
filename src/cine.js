@@ -66,6 +66,12 @@ export class Cine {
     g.translate(-x, -y);
   }
 
+  // Where a point on the screen lies in the painting, shaking aside.
+  at(p, pixel = false) {
+    const z = pixel ? 1 : this.zoom + this.punch, hw = W / 2 / z, hh = H / 2 / z;
+    return { x: clamp(this.x, hw, W - hw) + (p.x - W / 2) / z, y: clamp(this.y, hh, H - hh) + (p.y - H / 2) / z };
+  }
+
   // Drawn last, over the whole frame.
   close(g, pixel = false) {
     if (this.pain > 0.01) redEdge(g, this.pain * 0.75);

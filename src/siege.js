@@ -244,7 +244,8 @@ export class SiegeGame {
       this.garrison.knights -= kLost;
       this.wallHp = Math.max(0, this.wallHp - 10);
       this.fires.push({ x: ix, y: iy });
-      this.banner = `Greek fire on the ramparts! They lose ${sLost} soldiers${kLost ? ' and a knight' : ''}.`;
+      if (this.wallHp <= 0 && !this.fallen) this._bringDown(ix);
+      this.banner = `Greek fire on the ramparts! They lose ${sLost} soldiers${kLost ? ' and a knight' : ''}.${this.wallHp <= 0 ? ' The wall is down: storm it!' : ''}`;
     } else {
       this.plagued = true;
       const sLost = Math.min(this.garrison.soldiers, 5 + Math.floor(Math.random() * 5));

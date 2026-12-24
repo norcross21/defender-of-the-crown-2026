@@ -227,6 +227,25 @@ export class EnglandMap {
     };
     this.canvas.addEventListener('pointermove', e => { if (e.pointerType !== 'touch') hover(this._hit(e)); });
     this.canvas.addEventListener('pointerleave', () => hover(-1));
+    // The arrow keys step from shire to shire and Enter chooses one.
+    this.canvas.tabIndex = 0;
+    this.canvas.setAttribute('role', 'application');
+    this.canvas.setAttribute('aria-label', 'Map of England. Arrow keys move between shires, Enter chooses one.');
+    this.canvas.addEventListener('blur', () => hover(-1));
+    this.canvas.addEventListener('keydown', e => {
+      const way = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.code];
+      if (!way && e.code !== 'Enter' && e.code !== 'Space') return;
+      e.preventDefault();
+      if (!way) { if (this.hovered >= 0) this.onSelect?.(this.hovered); return; }
+      const from = AMIGA.territories[this.hovered >= 0 ? this.hovered : this.at ?? 0];
+      let best = this.hovered >= 0 ? -1 : from.id, bd = Infinity;
+      if (best < 0) for (const t of AMIGA.territories) {
+        const dx = t.center[0] - from.center[0], dy = (t.center[1] - from.center[1]) * TALL;
+        const along = dx * way[0] + dy * way[1], off = Math.abs(dx * way[1]) + Math.abs(dy * way[0]);
+        if (along > 2 && off < along * 2.5 && along + off * 1.6 < bd) { bd = along + off * 1.6; best = t.id; }
+      }
+      if (best >= 0) hover(best);
+    });
     this.canvas.addEventListener('click', e => { const id = this._hit(e); if (id >= 0) this.onSelect?.(id); });
   }
 
